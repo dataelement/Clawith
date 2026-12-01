@@ -8,6 +8,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, computed_field, model_validator
 
+from app.schemas.recruitment_sop import BusinessSop, SopRecord
+
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 Scope = Literal["personal", "team", "application", "enterprise", "subsidiary"]
 
@@ -68,6 +70,14 @@ class Revision(Contract):
     revision: int = Field(ge=1)
 
 
+class CreateRecruitment(Contract):
+    sop_guided: bool = False
+
+
+class SaveSop(Revision):
+    draft: BusinessSop
+
+
 class Talk(Revision):
     content: str = Field(min_length=1, max_length=6000)
     model_id: uuid.UUID | None = None
@@ -110,6 +120,7 @@ class RecruitmentOut(Contract):
     revision: int
     messages: list[dict]
     resume: dict | None
+    sop: SopRecord | None = None
     candidate_id: uuid.UUID | None
     candidate_hash: str | None
     interviews: list[dict]

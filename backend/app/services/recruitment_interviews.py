@@ -149,7 +149,11 @@ async def review(db, user, dossier_id, interview_id, data: Review):
         raise HTTPException(409, "请等待本场面试结束再给出面评")
     if data.decision == "pass" and view.execution_status != "completed":
         raise HTTPException(400, "本场任务尚未完成，不能标记为通过")
-    if item["candidate_id"] != str(row.candidate_id):
+    if (
+        item["candidate_id"] != str(row.candidate_id)
+        or row.resume is None
+        or row.candidate_hash != hr.resume_hash(Resume.model_validate(row.resume))
+    ):
         raise HTTPException(409, "这是旧版本的面试记录，请评价当前候选员工")
     if data.decision == "fail" and not data.feedback.strip():
         raise HTTPException(400, "请告诉 HR 哪些地方需要改进")

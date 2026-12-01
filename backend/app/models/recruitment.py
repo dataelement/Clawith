@@ -21,6 +21,7 @@ class Recruitment(Base):
     revision: Mapped[int] = mapped_column(Integer, default=1)
     messages: Mapped[list] = mapped_column(JSONB, default=list)
     resume: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    sop: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     candidate_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("agents.id", ondelete="SET NULL"), nullable=True
     )

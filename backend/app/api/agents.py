@@ -440,7 +440,7 @@ async def create_agent(
     recruitment_row = None
     recruitment_resume = None
     if data.recruitment_id is not None:
-        from app.services.recruitment import prepare_candidate, compile_personality as compile_recruitment_personality
+        from app.services.recruitment import confirmed_sop, prepare_candidate, compile_personality as compile_recruitment_personality
         assert data.recruitment_revision is not None
         recruitment_row, recruitment_resume = await prepare_candidate(
             db, current_user, data.recruitment_id, data.recruitment_revision,
@@ -450,7 +450,7 @@ async def create_agent(
             "name": recruitment_resume.name,
             "role_description": recruitment_resume.role,
             "agent_type": "native",
-            "personality": compile_recruitment_personality(recruitment_resume),
+            "personality": compile_recruitment_personality(recruitment_resume, confirmed_sop(recruitment_row)),
             "boundaries": "\n".join(recruitment_resume.boundaries),
             "skill_ids": list({i for c in recruitment_resume.capabilities if c.selected for i in c.skill_ids}),
             "template_id": None,

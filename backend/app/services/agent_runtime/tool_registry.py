@@ -170,6 +170,24 @@ def registered_dynamic_mcp(model_definition: Mapping[str, object]) -> Registered
     )
 
 
+def registered_hr_data(model_definition: Mapping[str, object]) -> RegisteredTool:
+    name, schema = _function_contract(model_definition)
+    if name in STATIC_REGISTERED_TOOL_NAMES or is_reserved_custom_tool_name(name):
+        raise ToolContractError("HR Tool name conflicts with a reserved Tool")
+    return RegisteredTool(
+        model_definition=cast(JsonObject, deepcopy(dict(model_definition))),
+        binding_kind="hr_data",
+        handler_key=name,
+        effect="read",
+        retry_policy="safe",
+        authorization_policy="runtime_default",
+        recovery_policy="runtime_default",
+        deadline_policy="runtime_default",
+        cancel_capability="stop_waiting_only",
+        contract_version=_version(name, schema, "hr_data"),
+    )
+
+
 def resolve_registered_tool(
     model_definition: Mapping[str, object],
     *,

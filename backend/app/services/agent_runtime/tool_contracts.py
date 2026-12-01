@@ -16,7 +16,7 @@ from typing import Literal, cast
 from app.services.agent_runtime.state import JsonObject, JsonValue
 from app.services.sandbox.config import CODE_EXECUTION_DEFAULT_TIMEOUT_SECONDS
 
-ToolBindingKind = Literal["builtin", "mcp", "group", "a2a", "agentbay", "legacy"]
+ToolBindingKind = Literal["builtin", "mcp", "hr_data", "group", "a2a", "agentbay", "legacy"]
 ToolEffect = Literal["read", "write", "external_write"]
 ToolRetryPolicy = Literal["safe", "conditional", "never"]
 ToolCancelCapability = Literal["cooperative", "stop_waiting_only"]
@@ -242,7 +242,7 @@ class ToolExecutionBinding:
     credential_ref: str | None = None
 
     def __post_init__(self) -> None:
-        if self.kind not in {"builtin", "mcp", "group", "a2a", "agentbay", "legacy"}:
+        if self.kind not in {"builtin", "mcp", "hr_data", "group", "a2a", "agentbay", "legacy"}:
             raise ToolContractError("binding kind is unsupported")
         object.__setattr__(
             self,

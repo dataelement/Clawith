@@ -31,6 +31,11 @@ interview input/version references with editable human reviews. It does not own
 Run execution state. APIs scope every read and mutation by tenant and owner.
 Already-hired dossiers are read-only; native Agent settings own later changes.
 
+The create-draft operation commits before returning HTTP 201. The UI sends the
+first HR message immediately using the returned ID, so a successful create
+response must make the draft visible to that separate request. The regression
+test submits the first message as soon as the create response is produced.
+
 ## HR and capability compilation
 
 `services/recruitment.py` owns the bounded, structured HR completion. HR sees the
@@ -40,12 +45,17 @@ IDs are revalidated against actual tenant-visible resources before persistence.
 Pure instruction-based capabilities are distinguished from marketplace
 bindings. Missing systems, knowledge or authorization are listed as preparation
 requirements, never claimed to be connected.
+Intake starts from a representative example and the requested action boundary
+when a brief is vague. Preparation requirements describe dependencies for the
+requested scope. Explicit exclusions stay in the work boundaries.
 
 HR generation is an application configuration completion, not an employee task
 Run. Every applied completion records its exact messages, pinned model,
 dossier revision and structured answer in `AuditLog` (`recruitment.hr_turn`).
-The provider gets one request using the selected model's configured timeout
-and output allowance (or its native defaults). HR bounds the complete completion
+The provider gets a request using the selected model's configured timeout
+and output allowance (or its native defaults). An invalid or truncated payload
+gets one format repair with the same pinned model, inside the same deadline.
+HR bounds the complete completion
 operation at 180 seconds; it must not interrupt a model at the former fixed
 90-second deadline or replace its output allowance with 6,500 tokens. The prompt
 asks for concise, non-repetitive resumes and uses provided interview samples;
@@ -54,7 +64,7 @@ not acquire unrelated workflow Skills, file creation or Focus planning.
 `complete_llm_once(stream_response=True)` receives and aggregates provider chunks
 without forwarding partial JSON to the UI. This avoids waiting for an entire
 long answer before any provider data arrives; model idle timeouts and the HR
-total deadline still apply. There are no hidden retries or provider fallbacks.
+total deadline still apply. Tool proposals fail closed. There is no provider fallback.
 Timeouts return an actionable 504, preserve the dossier revision and cancel the
 completion; the same input/revision can be retried. Logs record dossier/model,
 elapsed time, finish reason and bounded validation locations/types, never raw
@@ -83,6 +93,97 @@ and Skill setup, without attempting to pull/start an OpenClaw gateway image.
 Existing containers and other start paths retain their gateway lifecycle.
 Deleted Agents cannot be started. Idle means available for intake, not proof
 that the shared worker is healthy; only an actual Run establishes execution.
+
+### Authoring a capability
+
+The recruitment capability editor invokes the bundled authoring Skill at
+`services/recruitment_assets/author-capability/SKILL.md` through the bounded
+completion in `services/recruitment_authoring.py`. Organization or platform administrators
+may preview a selected capability as Markdown using their current tenant's
+registered Tool, a preapproved read-only MCP source, or the supplied business
+rules. The draft audit receipt records the exact model context and resource
+contract and is scoped to the dossier, tenant, owner and revision. Preview
+does not execute tools or create catalog entries.
+The skill description combines the task purpose, concrete trigger and relevant
+near-misses. The body favors concise steps and verifiable branches. The authoring
+rules follow the public [Agent Skills authoring guide](https://agentskills.io/skill-creation/best-practices).
+An invalid or truncated response allows one format repair within the shared HR deadline.
+Both authoring responses commit before success so clients can immediately
+read the receipt or assemble the updated resume.
+
+Operators configure new read-only MCP sources with `HR_AUTHORING_MCP_SOURCES`,
+keyed by source ID. Each entry contains `tenant_id`, a `label`, a credential-free
+`url`, an exact `tool_name`, and `samples` with `label`, `arguments`, and expected
+top-level output fields in `expected`. The service only connects to those
+operator-authorized endpoints and only calls their configured function with
+configured test arguments. Sample assertions must pass before Tool registration.
+Runtime executes the same MCP function and schema. Binding the generated Skill,
+its file reader and selected Tool to the resume is atomic with registration.
+Only the explicitly selected preparation item is cleared. Stale revisions,
+cross-tenant drafts, changed Tool contracts and failed samples cannot publish.
+Reauthoring replaces the prior HR-made Skill and removes Tool links added
+exclusively by that recorded binding. Tool links already present when HR
+bound the Skill are retained. Previous stored versions remain usable by
+already assembled candidates.
+
+Administrators can also have HR author a new read-only data Tool from a
+confirmed SOP, a single string identifier, a field contract, a supplied JSON
+snapshot and two to five independently provided sample assertions. The model
+receives the field contract and SOP. It never receives the snapshot or test
+values for authoring. It produces bounded JSON rules with field lookups,
+numeric operations and filtered selections. The evaluator has no file,
+network, host-code or mutation operations. Authored drafts show expected and
+actual sample results. Apply reruns the same assertions, and binds both
+versions atomically only when every sample passes.
+The returned expression must reference the input identifier and the snapshot.
+The evaluator rejects any unprojected snapshot object or array in the result,
+including nested aliases. Sample expectations may specify only the fields
+under test. The approved result still follows the stated business field contract.
+
+The draft and version keep the snapshot encrypted. Tool settings do not expose
+or allow replacing the private version payload. An Agent receives the Tool
+only through an explicit enabled assignment in the same tenant. At execution
+the Runtime checks the exact tool ID, assignment ID, version digest and Run
+tenant, then evaluates the same saved rules as the sample runner. No model
+generates or interprets the runtime result. A changed definition or disabled
+assignment fails closed. This authoring path works with supplied snapshots.
+Live API and recorded-automation Tools retain their existing authoring and
+assignment paths.
+
+The existing candidate assembly installs the generated Skill and enables the
+bound Tools. Interviews continue through native chat intake and existing human
+review. Apply the published-workflow path by selecting the existing Tool.
+
+### Guided business SOP
+
+The recruitment UI opts in through `sop_guided` on create. Existing dossiers
+and callers without an opt-in continue through the legacy contract. The owner
+sees a structured draft of goal, trigger, input, conditional steps, output,
+boundaries and open questions. Before confirmation, HR collects rules without
+generating a resume or exposing a capability catalog. Unresolved decisions
+remain draft questions rather than model-invented rules. Users can edit the
+draft and reply in chat to resolve decision questions.
+
+The same owner and revision checks apply to edits, confirmation and reopening.
+The server rejects confirmation while required fields or material decisions are
+missing. Confirmation commits before the next request generates a resume.
+The confirmed rule set is included in HR resume and Skill authoring inputs
+and directly compiled into the candidate's instructions. Reopening refuses
+active interviews, archives the prior SOP and resume in the audit log, clears
+the current resume and fingerprint, and retains prior candidates and interviews.
+History remains viewable with the stale candidate's review controls unavailable.
+A revised SOP must be confirmed and the resulting candidate interviewed before
+recruitment can proceed. If the model fails after confirmation, the confirmed
+SOP remains saved and the UI offers a separate resume generation retry.
+
+The recruitment entry defaults to general sample roles. A demonstration
+frontend built with `VITE_HR_DEMO_SCENARIOS=industrial` shows six equipment,
+parts, supply, rental and service roles instead. The samples prefill editable
+text and require the user to send it. Set the same build argument for a Docker
+build of the frontend.
+
+Migration `f068_recruitment_sop` adds the nullable record without modifying
+existing dossiers.
 
 ## Interviews and reviews
 

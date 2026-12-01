@@ -9,17 +9,21 @@ import asyncio
 import json
 import os
 import uuid
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import httpx
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from app import database as database_module
 from app.api import agents as agents_api
+from app.api import recruitment as recruitment_api
 from app.core.security import get_current_user
 from app.dao.base import tenant_context
 from app.database import bind_session_context, get_db
@@ -35,6 +39,75 @@ from app.schemas.recruitment import HRReply, Resume, Talk, reviewed_candidate_re
 from app.schemas.schemas import AgentCreate
 from app.services import recruitment as hr
 from app.services import recruitment_interviews as interviews
+
+
+@pytest.mark.asyncio
+async def test_new_draft_is_visible_to_talk_as_soon_as_create_succeeds(monkeypatch):
+    user = SimpleNamespace(id=uuid.uuid4(), tenant_id=uuid.uuid4())
+    committed = None
+
+    class DraftSession:
+        draft = None
+
+        def add(self, draft):
+            self.draft = draft
+
+        async def flush(self):
+            self.draft.id = uuid.uuid4()
+
+        async def refresh(self, draft):
+            draft.created_at = draft.updated_at = datetime.now(UTC)
+
+        async def commit(self):
+            nonlocal committed
+            if self.draft is not None:
+                committed = self.draft
+
+        async def rollback(self):
+            pass
+
+        async def execute(self, _statement):
+            return SimpleNamespace(scalar_one_or_none=lambda: committed)
+
+    @asynccontextmanager
+    async def session():
+        yield DraftSession()
+
+    async def caller():
+        return user
+
+    async def talk(db, user, dossier_id, data):
+        row = await hr.get_dossier(db, user, dossier_id)
+        hr.require_revision(row, data.revision)
+        return row
+
+    monkeypatch.setattr(database_module, "async_session", session)
+    monkeypatch.setattr(hr, "talk", talk)
+    api = FastAPI()
+    api.include_router(recruitment_api.router, prefix="/api")
+    api.dependency_overrides[get_current_user] = caller
+    talk_status = None
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://test") as talk_client:
+        async def respond(scope, receive, send):
+            async def send_and_talk(message):
+                nonlocal talk_status
+                if message["type"] == "http.response.body" and not message.get("more_body", False):
+                    draft = json.loads(message["body"])
+                    # A separate request can start before create's teardown.
+                    result = await talk_client.post(f"/api/recruitment/{draft['id']}/talk", json={
+                        "revision": draft["revision"], "content": "核对两条虚构工单",
+                    })
+                    talk_status = result.status_code
+                await send(message)
+
+            await api(scope, receive, send_and_talk)
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=respond), base_url="http://test") as client:
+            result = await client.post("/api/recruitment")
+
+    assert result.status_code == 201
+    assert talk_status == 200
 
 
 def resume_payload():
@@ -260,6 +333,35 @@ async def test_hr_generates_resume_and_does_not_save_invalid_or_stale_output(env
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("finish_reason, first_content", [("stop", "暂时需要更多资料"), ("length", "")])
+async def test_hr_repairs_invalid_output_before_saving_a_clarification(env, monkeypatch, finish_reason, first_content):
+    configured_model = SimpleNamespace(id=uuid.uuid4())
+    history = []
+
+    async def model(*args, **kwargs):
+        return configured_model
+
+    async def complete(model, messages, **kwargs):
+        assert model is configured_model
+        history.append(tuple(messages))
+        if len(history) == 1:
+            return SimpleNamespace(content=first_content, tool_calls=(), retry_instruction=None, finish_reason=finish_reason)
+        assert "resume 设为 null" in messages[-1].content
+        return SimpleNamespace(content=HRReply(reply="可以给一条典型的工单吗？", resume=None).model_dump_json(),
+                               tool_calls=(), retry_instruction=None, finish_reason="stop")
+
+    monkeypatch.setattr(hr, "load_active_model", model)
+    monkeypatch.setattr(hr, "complete_llm_once", complete)
+    row = await create_draft(env)
+    result = await env.client.post(f"/api/recruitment/{row['id']}/talk", json={
+        "revision": row["revision"], "content": "招个售后助理", "model_id": str(configured_model.id),
+    })
+    assert result.status_code == 200, result.text
+    assert result.json()["resume"] is None and len(result.json()["messages"]) == 3
+    assert result.json()["revision"] == row["revision"] + 1 and len(history) == 2
+
+
+@pytest.mark.asyncio
 async def test_hr_timeout_cancels_completion_and_can_retry_the_same_revision(env, monkeypatch):
     row = await create_draft(env)
     stopped = asyncio.Event()
@@ -406,3 +508,225 @@ async def test_complete_resume_byte_limit_and_failed_run_cannot_pass(env, monkey
     with pytest.raises(HTTPException) as failure:
         await interviews.review(env.db, env.owner, dossier.id, "failed", Review(revision=1, decision="pass"))
     assert failure.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_hr_authors_and_binds_selected_tool_or_mcp_after_verification(env, monkeypatch):
+    from app.models.llm import LLMModel
+    from app.models.skill import SkillFile
+    from app.services import recruitment_authoring as authoring
+
+    model = LLMModel(provider="openai", model="authoring-test", label="Test only",
+                     api_key_encrypted="test", tenant_id=env.tenant.id)
+    registered = Tool(name=f"existing_{uuid.uuid4().hex}", display_name="已配置工具",
+                      source="admin", tenant_id=env.tenant.id, parameters_schema={"type": "object"})
+    independent = Tool(name=f"independent_{uuid.uuid4().hex}", display_name="已选工具",
+                       source="admin", tenant_id=env.tenant.id, parameters_schema={"type": "object"})
+    env.db.add_all([model, registered, independent])
+    if not (await env.db.execute(select(Tool).where(Tool.name == "read_file"))).scalar_one_or_none():
+        env.db.add(Tool(name="read_file", display_name="读取文件", source="builtin"))
+    await env.db.flush()
+
+    model_outputs = []
+
+    async def complete(_, messages, **options):
+        model_outputs.append(json.loads(messages[1].content))
+        if len(model_outputs) == 1:
+            return SimpleNamespace(content="{bad JSON", tool_calls=[], retry_instruction=None, finish_reason="stop")
+        if len(model_outputs) == 2:
+            assert "json_invalid" in messages[-1].content
+        return SimpleNamespace(content=json.dumps({
+            "summary": "查询交付", "trigger": "有订单号时查询", "exclude_when": ["仅解释交付状态术语"],
+            "steps": ["用已配置的工具获取交付状态"],
+            "result_rules": ["无记录提示核对订单号"], "checks": ["答复与实际结果一致"],
+        }), tool_calls=[], retry_instruction=None, finish_reason="stop")
+
+    schema = {"type": "object", "properties": {"order_no": {"type": "string"}},
+              "required": ["order_no"], "additionalProperties": False}
+    checks = []
+    external_state = {"state": "unavailable"}
+
+    class TestMCP:
+        def __init__(self, url):
+            assert url == "http://127.0.0.1:12345/mcp"
+
+        async def list_tools(self):
+            return [{"name": "lookup_order", "description": "Read-only", "inputSchema": schema}]
+
+        async def call_tool_result(self, name, arguments):
+            checks.append((name, arguments))
+            return {"result": {"structuredContent": dict(external_state)}}
+
+    monkeypatch.setattr(authoring, "complete_llm_once", complete)
+    monkeypatch.setattr(authoring, "MCPClient", TestMCP)
+    monkeypatch.setattr(authoring.get_settings(), "HR_AUTHORING_MCP_SOURCES", {"order-source": {
+        "tenant_id": str(env.tenant.id), "label": "合成订单", "url": "http://127.0.0.1:12345/mcp",
+        "tool_name": "lookup_order",
+        "samples": [{"label": "查询成功", "arguments": {"order_no": "DEMO-1"}, "expected": {"state": "found"}}],
+    }})
+    listed = await env.client.get("/api/recruitment/authoring/sources")
+    assert listed.json() == [{"id": "order-source", "label": "合成订单"}]
+    payload = resume_payload()
+    cap = payload["capabilities"][0]
+    cap["tool_ids"] = [str(independent.id)]
+    cap["needs_setup"] = ["订单工具", "另一个待准备项"]
+    row = await save_draft(env, await create_draft(env), payload)
+    path = f"/api/recruitment/{row['id']}/authoring"
+
+    def draft_request(row, **resource):
+        return {"revision": row["revision"], "capability_key": cap["key"], "model_id": str(model.id), **resource}
+
+    env.auth["user"] = env.colleague
+    assert (await env.client.post(path + "/draft", json=draft_request(row, tool_id=str(registered.id)))).status_code == 403
+    env.auth["user"] = env.outsider
+    assert (await env.client.get("/api/recruitment/authoring/sources")).json() == []
+    assert (await env.client.post(path + "/draft", json=draft_request(row, source_id="order-source"))).status_code == 404
+    env.auth["user"] = env.owner
+
+    existing = await env.client.post(path + "/draft", json=draft_request(row, tool_id=str(registered.id)))
+    assert existing.status_code == 200, existing.text
+    assert registered.name in existing.json()["markdown"]
+    assert "## 何时不使用\n- 仅解释交付状态术语" in existing.json()["markdown"]
+    assert "不适用：仅解释交付状态术语" in existing.json()["markdown"].split("---", 2)[1]
+    assert checks == []
+    bound = await env.client.post(path + "/apply", json={"revision": row["revision"], "draft_id": existing.json()["id"]})
+    assert bound.status_code == 200, bound.text
+    row = bound.json()
+    assert str(registered.id) in row["resume"]["capabilities"][0]["tool_ids"]
+    assert row["resume"]["capabilities"][0]["needs_setup"] == cap["needs_setup"]
+    assert await env.db.get(Skill, uuid.UUID(existing.json()["id"]))
+
+    external = await env.client.post(path + "/draft", json=draft_request(row, source_id="order-source", requirement="订单工具"))
+    assert external.status_code == 200, external.text
+    draft = external.json()
+    assert draft["sample_labels"] == ["查询成功"]
+    assert len(model_outputs) == 3
+    assert "http://" not in str(model_outputs)
+    assert checks == [] and not await env.db.get(Tool, uuid.UUID(draft["id"]))
+    apply_data = {"revision": row["revision"], "draft_id": draft["id"]}
+    failed = await env.client.post(path + "/apply", json=apply_data)
+    assert failed.status_code == 422, failed.text
+    assert not await env.db.get(Tool, uuid.UUID(draft["id"]))
+    assert not await env.db.get(Skill, uuid.UUID(draft["id"]))
+    assert (await env.client.get(f"/api/recruitment/{row['id']}")).json()["revision"] == row["revision"]
+
+    external_state["state"] = "found"
+    bound = await env.client.post(path + "/apply", json=apply_data)
+    assert bound.status_code == 200, bound.text
+    assert checks == [("lookup_order", {"order_no": "DEMO-1"})] * 2
+    row = bound.json()
+    assert row["resume"]["capabilities"][0]["needs_setup"] == ["另一个待准备项"]
+    tool_ids = row["resume"]["capabilities"][0]["tool_ids"]
+    assert draft["id"] in tool_ids and str(independent.id) in tool_ids and str(registered.id) not in tool_ids
+    assert row["resume"]["capabilities"][0]["skill_ids"] == [draft["id"]]
+    assert await env.db.get(Skill, uuid.UUID(existing.json()["id"]))
+    stored = (await env.db.execute(select(SkillFile).where(SkillFile.skill_id == uuid.UUID(draft["id"])))).scalar_one()
+    assert stored.path == "SKILL.md" and stored.content == draft["markdown"]
+    assert (await env.client.post(path + "/apply", json={**apply_data, "revision": row["revision"]})).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_guided_sop_confirms_rules_before_resume_and_invalidates_old_candidate(env, monkeypatch):
+    from app.models.llm import LLMModel
+
+    model = LLMModel(provider="openai", model="sop-test", label="SOP test",
+                     api_key_encrypted="test", tenant_id=env.tenant.id)
+    env.db.add(model)
+    await env.db.flush()
+    draft = {
+        "goal": "给工单分流建议", "trigger": "人工粘贴一条工单", "inputs": ["会话中的工单文本"],
+        "rules": [{"condition": "普通物流催单", "action": "走 R39"}, {"condition": "反复停机", "action": "走 R24"}],
+        "output": "会话回复处理分支", "boundaries": ["不写回工单"], "open_questions": ["同时出现时先走哪条？"],
+    }
+    seen = []
+
+    async def complete(_, messages, **options):
+        ctx = json.loads(messages[1].content)
+        seen.append(ctx)
+        if "sop_draft" in ctx:
+            value = {**draft}
+            if len(seen) == 2:
+                value["open_questions"] = []
+                value["rules"] = [*draft["rules"], {"condition": "同时催单和停机", "action": "R24 优先"}]
+            content = json.dumps({"reply": "请检查做法。", "sop": value})
+        else:
+            assert ctx["confirmed_sop"]["rules"][-1]["action"] == "R24 优先"
+            content = HRReply(reply="按 SOP 生成简历", resume=Resume.model_validate(resume_payload())).model_dump_json()
+        return SimpleNamespace(content=content, tool_calls=(), retry_instruction=None, finish_reason="stop")
+
+    monkeypatch.setattr(hr, "complete_llm_once", complete)
+    response = await env.client.post("/api/recruitment", json={"sop_guided": True})
+    assert response.status_code == 201
+    row = response.json()
+    path = f"/api/recruitment/{row['id']}"
+    assert not row["sop"]["confirmed_at"] and row["resume"] is None
+
+    async def talk(row, text):
+        response = await env.client.post(path + "/talk", json={
+            "revision": row["revision"], "content": text, "model_id": str(model.id),
+        })
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    row = await talk(row, "让员工先分流物流和设备工单")
+    assert row["sop"]["draft"]["open_questions"] == draft["open_questions"] and row["resume"] is None
+    invalid = await env.client.post(path + "/sop/confirm", json={
+        "revision": row["revision"], "draft": {**draft, "open_questions": []},
+    })
+    assert invalid.status_code == 409
+    rejected = await env.client.put(path + "/resume", json={"revision": row["revision"], "resume": resume_payload()})
+    assert rejected.status_code == 409
+    row = await talk(row, "两个情况都有的时候优先 R24")
+    editable = row["sop"]["draft"]
+    editable["output"] = "一句分流建议和需要补充的信息"
+
+    env.auth["user"] = env.colleague
+    access = await env.client.put(path + "/sop", json={"revision": row["revision"], "draft": editable})
+    assert access.status_code == 404
+    env.auth["user"] = env.owner
+
+    saved = await env.client.put(path + "/sop", json={"revision": row["revision"], "draft": editable})
+    assert saved.status_code == 200, saved.text
+    stale = await env.client.post(path + "/sop/confirm", json={"revision": row["revision"], "draft": editable})
+    assert stale.status_code == 409
+    row = saved.json()
+    response = await env.client.post(path + "/sop/confirm", json={"revision": row["revision"], "draft": editable})
+    assert response.status_code == 200, response.text
+    row = response.json()
+    assert row["sop"]["confirmed_at"] and row["sop"]["draft"]["output"] == editable["output"]
+    row = await talk(row, "生成简历")
+    assert row["resume"] is not None
+    result = await env.client.post("/api/agents/", json={
+        "name": "SOP test", "primary_model_id": str(model.id),
+        "recruitment_id": row["id"], "recruitment_revision": row["revision"],
+    })
+    assert result.status_code == 201, result.text
+    assert "R24 优先" in env.setup_calls[-1]["personality"] and editable["output"] in env.setup_calls[-1]["personality"]
+    row = (await env.client.get(path)).json()
+    assert row["candidate_current"]
+    interview_id = str(uuid.uuid4())
+    dossier = await env.db.get(Recruitment, uuid.UUID(row["id"]))
+    dossier.interviews = [{
+        "id": interview_id, "candidate_id": row["candidate_id"], "resume_hash": row["candidate_hash"],
+        "task": row["resume"]["interview_tasks"][0], "run_id": str(uuid.uuid4()), "session_id": str(uuid.uuid4()),
+        "decision": "pass", "feedback": "已核对", "created_at": datetime.now(UTC).isoformat(),
+    }]
+    await env.db.flush()
+
+    async def completed(*args):
+        return SimpleNamespace(execution_status="completed", result_summary="已核对", last_error=None, waiting_reason=None)
+
+    monkeypatch.setattr(interviews, "read_state", completed)
+    reopened = await env.client.post(path + "/sop/reopen", json={"revision": row["revision"]})
+    assert reopened.status_code == 200, reopened.text
+    current = reopened.json()
+    assert current["sop"]["confirmed_at"] is None and current["resume"] is None
+    assert not current["candidate_current"] and current["candidate_id"] == row["candidate_id"]
+    assert current["candidate_hash"] is None and current["sop"]["draft"] == editable
+    assert current["interviews"][0]["id"] == interview_id
+    history = await env.client.get(f"{path}/interviews/{interview_id}")
+    assert history.status_code == 200 and history.json()["summary"] == "已核对"
+    review = await env.client.post(f"{path}/interviews/{interview_id}/review", json={
+        "revision": current["revision"], "decision": "fail", "feedback": "修改旧面评",
+    })
+    assert review.status_code == 409

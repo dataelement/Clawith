@@ -44,6 +44,7 @@ from app.core.permissions import (
 from app.database import async_session
 from app.dao.chat_session_dao import chat_session_dao
 from app.models.agent import Agent as AgentModel
+from app.services import hr_data_tools
 from app.models.agent_run import AgentRun
 from app.models.agent_tool_execution import AgentToolExecution
 from app.models.audit import ChatMessage
@@ -1135,6 +1136,7 @@ def _runtime_typed_tools(
     tools: list[dict],
     *,
     dynamic_mcp_names: set[str] | frozenset[str] = frozenset(),
+    hr_data_names: frozenset[str] = frozenset(),
 ) -> list[dict]:
     """Keep only tools with a native Runtime execution fact.
 
@@ -1156,6 +1158,7 @@ def _runtime_typed_tools(
         if (
             registered is not None
             or name in RUNTIME_TYPED_APPLICATION_TOOL_NAMES
+            or name in hr_data_names
         ):
             resolved.append(tool)
     return resolved
@@ -1377,17 +1380,20 @@ async def get_runtime_agent_tools_for_llm(agent_id: uuid.UUID) -> list[dict]:
         ]
     dynamic_mcp_bindings = await _get_runtime_dynamic_mcp_bindings(agent_id)
     dynamic_mcp_names = set(dynamic_mcp_bindings)
+    hr_bindings = await hr_data_tools.runtime_bindings(agent_id)
     resolved = _runtime_typed_tools(
         tools,
         dynamic_mcp_names=dynamic_mcp_names,
+        hr_data_names=frozenset(hr_bindings),
     )
     ready: list[dict] = []
     is_designated_okr_agent: bool | None = None
     for tool in resolved:
         name = str(tool.get("function", {}).get("name") or "")
-        if name in dynamic_mcp_bindings:
+        binding = dynamic_mcp_bindings.get(name) or hr_bindings.get(name)
+        if binding is not None:
             tool = deepcopy(tool)
-            tool[RUNTIME_TOOL_BINDING_KEY] = dynamic_mcp_bindings[name]
+            tool[RUNTIME_TOOL_BINDING_KEY] = binding
         if name in _OKR_AGENT_ONLY_TOOL_NAMES:
             if is_designated_okr_agent is None:
                 is_designated_okr_agent = (
@@ -1636,7 +1642,8 @@ async def get_runtime_agent_tools_for_llm(agent_id: uuid.UUID) -> list[dict]:
             for tool in tools
         }
         - RUNTIME_TYPED_APPLICATION_TOOL_NAMES
-        - set(dynamic_mcp_names)
+        - dynamic_mcp_names
+        - hr_bindings.keys()
         - {""}
     )
     if hidden:
@@ -4539,6 +4546,11 @@ async def execute_builtin_tool_outcome(
         "bitable_delete_record",
     }:
         return await _bitable_write_outcome(tool_name, agent_id, arguments)
+
+    if execution_binding is not None and execution_binding.get("kind") == hr_data_tools.TOOL_TYPE:
+        return await hr_data_tools.execute_bound_tool(
+            dict(execution_binding), tool_name, agent_id, runtime_tenant_id, arguments,
+        )
 
     # Dynamic MCP tools are not members of the canonical builtin registry.
     # Resolve an exact, enabled AgentTool assignment before selecting their

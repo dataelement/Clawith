@@ -1,5 +1,6 @@
 import { IconArrowRight, IconBriefcase, IconCheck, IconFileText, IconLock, IconRobot, IconTools } from '@tabler/icons-react';
-import type { Catalog, Dossier, Resume } from './types';
+import type { ReactNode } from 'react';
+import type { Capability, Catalog, Dossier, Resume } from './types';
 import { SCOPE_LABELS } from './types';
 
 interface Props {
@@ -13,9 +14,13 @@ interface Props {
     onAssemble: () => void;
     onInterview: () => void;
     onAdd: () => void;
+    onAuthor?: (capability: Capability) => void;
+    authoring?: ReactNode;
 }
 
-export function ResumePanel({ row, catalog, busy, assembled, retryAssembly, canAssemble, onToggle, onAssemble, onInterview, onAdd }: Props) {
+export function ResumePanel({
+    row, catalog, busy, assembled, retryAssembly, canAssemble, onToggle, onAssemble, onInterview, onAdd, onAuthor, authoring,
+}: Props) {
     const resume = row?.resume;
     if (!resume) return <div className="recruit-empty">
         <div className="recruit-empty-icon"><IconFileText size={32} stroke={1.2} /></div>
@@ -41,17 +46,20 @@ export function ResumePanel({ row, catalog, busy, assembled, retryAssembly, canA
         <section className="recruit-section">
             <div className="recruit-section-title"><h3>工作能力 <span className="recruit-muted">{count} 项已选</span></h3>
                 <button className="btn btn-ghost" disabled={busy || !!row?.hired_at} onClick={onAdd}>＋ 添加要求</button></div>
-            <div className="recruit-capabilities">{resume.capabilities.map(capability => <label className={`recruit-capability ${capability.selected ? 'is-selected' : ''}`} key={capability.key}>
-                <input type="checkbox" checked={capability.selected} disabled={busy || !!row?.hired_at}
+            <div className="recruit-capabilities">{resume.capabilities.map(capability => <div className={`recruit-capability ${capability.selected ? 'is-selected' : ''}`} key={capability.key}>
+                <input type="checkbox" id={`recruit-capability-${capability.key}`} checked={capability.selected} disabled={busy || !!row?.hired_at}
                     onChange={() => onToggle({ ...resume, capabilities: resume.capabilities.map(c => c.key === capability.key ? { ...c, selected: !c.selected } : c) })} />
-                <div><strong>{capability.name}</strong><p>{capability.description}</p>
+                <div><label htmlFor={`recruit-capability-${capability.key}`}><strong>{capability.name}</strong></label><p>{capability.description}</p>
                     <div className="recruit-resource-tags">{[...capability.skill_ids, ...capability.tool_ids].map(id =>
                         <span key={id}><IconTools size={11} />{resources.get(id) || '市场能力'}</span>)}
                         {!capability.skill_ids.length && !capability.tool_ids.length && <span>岗位指令</span>}
                     </div>
                     {capability.needs_setup.map(item => <p className="recruit-pending" key={item}>待准备 · {item}</p>)}
+                    {onAuthor && capability.selected && <button type="button" className="btn btn-ghost recruit-authoring-link"
+                        disabled={busy} onClick={() => onAuthor(capability)}>让 HR 制作能力</button>}
                 </div>
-            </label>)}</div>
+            </div>)}</div>
+            {authoring}
         </section>
         <section className="recruit-section"><h3>交付什么</h3><p>{resume.output}</p></section>
         <section className="recruit-section"><h3><IconLock size={14} /> 工作边界</h3><ul>{resume.boundaries.map(item => <li key={item}>{item}</li>)}</ul></section>

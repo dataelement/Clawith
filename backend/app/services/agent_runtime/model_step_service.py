@@ -73,13 +73,14 @@ from app.services.agent_runtime.tool_contracts import (
     deadline_policy_for_tool,
     workset_version,
 )
+from app.services.agent_runtime.tool_registry import (
+    RUNTIME_TOOL_BINDING_KEY,
+    registered_hr_data,
+    resolve_registered_tool,
+)
 from app.services.agent_runtime.tool_result_store import (
     ToolResultStore,
     ToolResultStoreError,
-)
-from app.services.agent_runtime.tool_registry import (
-    RUNTIME_TOOL_BINDING_KEY,
-    resolve_registered_tool,
 )
 from app.services.agent_tools import get_runtime_agent_tools_for_llm
 from app.services.builtin_tool_definitions import (
@@ -474,6 +475,12 @@ def _runtime_workset_entry(tool: Mapping[str, object]) -> ToolWorksetEntry:
     if not isinstance(raw_schema, Mapping):
         raise ToolContractError("Tool Workset entry parameters must be an object")
     schema = cast(JsonObject, deepcopy(dict(raw_schema)))
+    raw_binding = tool.get(RUNTIME_TOOL_BINDING_KEY)
+    if isinstance(raw_binding, Mapping) and raw_binding.get("kind") == "hr_data":
+        binding = ToolExecutionBinding.from_json(raw_binding)
+        if binding.handler_key != name or name in BUILTIN_TOOL_NAMES:
+            raise ToolContractError("HR Tool binding does not match its model definition")
+        return replace(registered_hr_data(tool).to_workset_entry(), binding=binding)
     dynamic_mcp_names = (
         {name}
         if name not in BUILTIN_TOOL_NAMES
@@ -486,7 +493,6 @@ def _runtime_workset_entry(tool: Mapping[str, object]) -> ToolWorksetEntry:
     )
     if registered is not None:
         entry = registered.to_workset_entry()
-        raw_binding = tool.get(RUNTIME_TOOL_BINDING_KEY)
         if raw_binding is None:
             return entry
         binding = ToolExecutionBinding.from_json(raw_binding)

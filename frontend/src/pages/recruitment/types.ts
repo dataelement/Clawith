@@ -44,11 +44,27 @@ export interface Interview {
     created_at: string;
 }
 
+export interface BusinessSop {
+    goal: string;
+    trigger: string;
+    inputs: string[];
+    rules: { condition: string; action: string }[];
+    output: string;
+    boundaries: string[];
+    open_questions: string[];
+}
+
+export interface SopRecord {
+    draft: BusinessSop;
+    confirmed_at: string | null;
+}
+
 export interface Dossier {
     id: string;
     revision: number;
     messages: { role: 'user' | 'assistant'; content: string }[];
     resume: Resume | null;
+    sop?: SopRecord | null;
     candidate_id: string | null;
     candidate_hash: string | null;
     candidate_current: boolean;
@@ -61,6 +77,21 @@ export interface Dossier {
 
 export interface Resource { id: string; name: string; description: string }
 export interface Catalog { skills: Resource[]; tools: Resource[]; truncated: boolean }
+export interface AuthoringSource { id: string; label: string }
+export interface AuthoredToolInput {
+    input_key: string;
+    data_contract: string;
+    dataset: Record<string, unknown>;
+    samples: { label: string; arguments: Record<string, unknown>; expected: Record<string, unknown> }[];
+}
+export interface CapabilityDraft {
+    id: string;
+    markdown: string;
+    tool_name: string | null;
+    sample_labels: string[];
+    authored_plan?: { label: string; description: string; steps: { name: string; value: unknown }[]; result: unknown } | null;
+    tool_checks?: { label: string; passed: boolean; expected: Record<string, unknown>; actual: Record<string, unknown> | null }[];
+}
 export interface Model { id: string; enabled: boolean; label?: string; model: string }
 export interface InterviewDetail {
     status: string | null;

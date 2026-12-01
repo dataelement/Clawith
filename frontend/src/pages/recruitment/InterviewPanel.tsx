@@ -39,14 +39,17 @@ export function InterviewPanel(props: Props) {
         }
     }, [props.selectedId, selected?.id]);
     return <div className="recruit-interview">
-        <div className="recruit-section-title"><div><span className="recruit-eyebrow">现场面试</span><h2>让他实际做一做</h2></div>
+        <div className="recruit-section-title"><div><span className="recruit-eyebrow">现场面试</span><h2>{row.resume ? '让他实际做一做' : '查看历史面试'}</h2></div>
             <span className="recruit-badge">{row.interviews.length} 场面试</span></div>
-        <p className="recruit-muted">可以使用 HR 准备的任务，也可以直接出题。观察实际执行和交付，再给面评。</p>
+        {row.resume && <p className="recruit-muted">可以使用 HR 准备的任务，也可以直接出题。观察实际执行和交付，再给面评。</p>}
         {(!row.candidate_current || preparing || unavailable) && <div className="recruit-notice">
-            {preparing ? '候选员工正在准备工作环境，请稍候。' : unavailable ? '候选员工暂不可用，请返回简历重新组装。' : '请先确认最新简历并组装候选员工，再开始面试。'}
-            {!preparing && <button className="btn btn-secondary" onClick={props.onResume}>查看简历</button>}
+            {!row.resume ? '请先确认业务 SOP 并生成简历，再组装候选员工。'
+                : preparing ? '候选员工正在准备工作环境，请稍候。'
+                : unavailable ? '候选员工暂不可用，请返回简历重新组装。'
+                : '请先确认最新简历并组装候选员工，再开始面试。'}
+            {(!preparing || !row.resume) && <button className="btn btn-secondary" onClick={props.onResume}>{row.resume ? '查看简历' : '查看业务 SOP'}</button>}
         </div>}
-        {!row.hired_at && <>
+        {!row.hired_at && row.resume && <>
             <h3 className="recruit-subtitle">HR 为你准备的面试任务</h3>
             <div className="recruit-task-list">{row.resume?.interview_tasks.map((item, index) => <div className="recruit-task" key={`${index}-${item.title}`}>
                 <span className="recruit-task-number">{String(index + 1).padStart(2, '0')}</span><div><strong>{item.title}</strong><p>{item.instruction}</p>
@@ -62,7 +65,7 @@ export function InterviewPanel(props: Props) {
         </>}
         {row.interviews.length > 0 && <div className="recruit-session-picker"><label htmlFor="interview-history">面试记录</label>
             <select id="interview-history" className="form-input" value={selected?.id || ''} onChange={e => props.onSelect(e.target.value)}>
-                {[...row.interviews].reverse().map((i, index) => <option key={i.id} value={i.id}>{row.interviews.length - index}. {i.task.title} · {i.decision === 'pass' ? '通过' : i.decision === 'fail' ? '需改进' : '待面评'}{i.candidate_id !== row.candidate_id ? '（旧版本）' : ''}</option>)}
+                {[...row.interviews].reverse().map((i, index) => <option key={i.id} value={i.id}>{row.interviews.length - index}. {i.task.title} · {i.decision === 'pass' ? '通过' : i.decision === 'fail' ? '需改进' : '待面评'}{!row.candidate_current || i.candidate_id !== row.candidate_id ? '（旧版本）' : ''}</option>)}
             </select></div>}
         {selected && <div ref={result}><InterviewResult key={selected.id} {...props} interview={selected} /></div>}
         <div className="recruit-hire-footer"><div><strong>{row.hired_at ? '欢迎新同事入职' : '面试满意，就让他加入'}</strong><p>录用后可直接工作。初次仅本人可用，分享与自动工作在员工设置中配置。</p></div>
@@ -85,7 +88,7 @@ function InterviewResult({ row, interview, busy, onReview, onContinue, onCancel 
     const deliveryInConversation = !!data?.summary && data.messages.some(message =>
         message.role === 'assistant' && message.content.trim() === data.summary.trim());
     const terminal = TERMINAL.has(status);
-    const old = interview.candidate_id !== row.candidate_id;
+    const old = !row.candidate_current || interview.candidate_id !== row.candidate_id;
     return <section className="recruit-result">
         <div className="recruit-section-title"><h3>{interview.task.title}</h3><span role="status" className={`recruit-badge ${status === 'completed' ? 'is-success' : ''}`}>
             {query.isPending ? '读取执行记录…' : STATUS[status] || '执行状态待核实'}</span></div>
