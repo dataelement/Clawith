@@ -449,3 +449,48 @@ async def test_routing_driver_dispatches_by_runtime_type() -> None:
     with pytest.raises(CommandExecutionRejected) as exc_info:
         await router.execute(connection=fake_conn, run=_run("legacy"), command=cmd, checkpoint=None)  # type: ignore[arg-type]
     assert exc_info.value.code == "legacy_runtime"
+
+
+async def test_standalone_dsh_runtime_server_health_and_turn(tmp_path) -> None:
+    from httpx import ASGITransport, AsyncClient
+
+    from app.dsh_runtime_server import create_dsh_runtime_app
+
+    fake_pool = DshProcessPool(
+        max_processes=2,
+        idle_ttl_seconds=60.0,
+        harness_factory=lambda _spec: _FakeHarness(
+            session_factory=lambda sid: _FakeSession(
+                sid, final_response="headless ok", finish_reason="completed"
+            )
+        ),
+    )
+    app = create_dsh_runtime_app(pool=fake_pool, home_root=tmp_path)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        health = await client.get("/healthz")
+        assert health.status_code == 200
+        assert health.json()["runtime_engine"] == "dsh"
+
+        resp = await client.post(
+            "/v1/turns",
+            json={
+                "tenant_id": "1",
+                "employee_id": "emp-1",
+                "session_id": "sess-1",
+                "prompt": "hi",
+                "soul_markdown": "You are a helpful employee.",
+                "model_settings": {
+                    "provider": "openai",
+                    "model": "MiniMax-M3.1-Flash",
+                    "base_url": "https://api.minimaxi.com/v1",
+                    "api_key": "sk-test",
+                },
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["final_response"] == "headless ok"
+        assert data["runtime_engine"] == "dsh"
+        assert data["session_id"] == "bisheng-sess-1"
+    await fake_pool.close_all()
