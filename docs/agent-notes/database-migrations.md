@@ -16,3 +16,20 @@ Verify the positive, partial and incompatible schema cases with
 run the complete migration chain on an empty PostgreSQL database and exercise
 the `f065` downgrade/upgrade path. Never stamp a failed migration as successful
 or allow startup to continue past a migration failure.
+
+## CI PostgreSQL on the legacy runner
+
+The CentOS 7 runner (kernel 3.10, Docker 24.0.6) rejects operations used by the
+current `postgres:15-alpine` image under Docker's default seccomp profile. The
+failure occurs during `initdb`, before Alembic runs; it must not be treated as a
+schema migration failure. On runner 115, default-profile initialization reproduced
+`Operation not permitted` for `postmaster.pid` and WAL files, while the same image
+with `seccomp=unconfined` initialized and passed transactional SQL writes.
+
+`docker-compose.ci.yml` therefore disables seccomp only for the disposable CI
+PostgreSQL service shared by migration, fresh-deployment, and upgrade tests. This
+relaxes syscall filtering for that test database; it does not change host-wide
+Docker policy or production Compose. Remove the workaround after upgrading the
+runner runtime/security profile and verifying that the same image initializes
+under the default profile. Verification must include the full Drone CI path; the
+container initialization and SQL probes alone do not establish migration success.
