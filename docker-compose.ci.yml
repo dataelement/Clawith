@@ -7,6 +7,10 @@
 services:
   postgres:
     image: postgres:15-alpine
+    # CentOS 7 CI runner: the default seccomp profile rejects syscalls used by
+    # current Alpine PostgreSQL builds. Scope this workaround to the CI database.
+    security_opt:
+      - seccomp=unconfined
     networks:
       - default
     environment:
