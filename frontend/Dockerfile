@@ -3,6 +3,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --registry https://registry.npmmirror.com
 COPY . .
+ARG VITE_HR_DEMO_SCENARIOS
 RUN npm run build
 
 # nginx 1.31.3 uses a pid-file pwrite path that the CentOS 7 / Docker seccomp

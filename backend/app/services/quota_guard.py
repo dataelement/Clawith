@@ -4,8 +4,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, func as sa_func
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dao import query_dao
+from app.dao.user_dao import user_dao
+from app.models.user import User
 
 
 class QuotaExceeded(Exception):
@@ -26,6 +29,32 @@ class AgentExpired(Exception):
 
 
 # ── Conversation quota ──────────────────────────────────────────────
+
+async def consume_conversation_quota(db: AsyncSession, user: User) -> None:
+    """Reserve one input atomically; the caller commits or rolls back with its work.
+
+    Re-read under a row lock so concurrent recruitment inputs cannot overwrite
+    usage or reset a period using an authentication-time snapshot.
+    """
+    current = await user_dao.lock_conversation_quota(db, user.id, user.tenant_id)
+    if current is None:
+        raise QuotaExceeded("Conversation quota owner no longer exists.", quota_type="conversation")
+    if current.role in ("platform_admin", "org_admin"):
+        return
+    now = datetime.now(timezone.utc)
+    if current.quota_message_period != "permanent":
+        if current.quota_period_start is None:
+            current.quota_period_start = now
+        elif now - current.quota_period_start >= _get_period_duration(current.quota_message_period):
+            current.quota_messages_used = 0
+            current.quota_period_start = now
+    if current.quota_messages_used >= current.quota_message_limit:
+        raise QuotaExceeded(
+            f"Message quota exceeded ({current.quota_messages_used}/{current.quota_message_limit}). "
+            f"Period: {current.quota_message_period}.", quota_type="conversation",
+        )
+    current.quota_messages_used += 1
+
 
 async def check_conversation_quota(user_id: uuid.UUID) -> None:
     """Check if user has remaining conversation quota. Raises QuotaExceeded if not."""

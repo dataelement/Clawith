@@ -1595,7 +1595,7 @@ class RuntimeToolStepService:
             )
             executor_arguments["runtime_authorization"] = runtime_authorization
         try:
-            if accepted.entry.binding.kind == "mcp":
+            if accepted.entry.binding.kind in {"mcp", "hr_data"}:
                 executor_arguments["execution_binding"] = (
                     accepted.entry.binding.to_json()
                 )

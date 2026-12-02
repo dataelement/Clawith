@@ -44,6 +44,7 @@ from app.core.permissions import (
 from app.database import async_session
 from app.dao.chat_session_dao import chat_session_dao
 from app.models.agent import Agent as AgentModel
+from app.services import hr_data_tools
 from app.models.agent_run import AgentRun
 from app.models.agent_tool_execution import AgentToolExecution
 from app.models.audit import ChatMessage
@@ -1135,6 +1136,7 @@ def _runtime_typed_tools(
     tools: list[dict],
     *,
     dynamic_mcp_names: set[str] | frozenset[str] = frozenset(),
+    hr_data_names: frozenset[str] = frozenset(),
 ) -> list[dict]:
     """Keep only tools with a native Runtime execution fact.
 
@@ -1156,6 +1158,7 @@ def _runtime_typed_tools(
         if (
             registered is not None
             or name in RUNTIME_TYPED_APPLICATION_TOOL_NAMES
+            or name in hr_data_names
         ):
             resolved.append(tool)
     return resolved
@@ -1377,17 +1380,20 @@ async def get_runtime_agent_tools_for_llm(agent_id: uuid.UUID) -> list[dict]:
         ]
     dynamic_mcp_bindings = await _get_runtime_dynamic_mcp_bindings(agent_id)
     dynamic_mcp_names = set(dynamic_mcp_bindings)
+    hr_bindings = await hr_data_tools.runtime_bindings(agent_id)
     resolved = _runtime_typed_tools(
         tools,
         dynamic_mcp_names=dynamic_mcp_names,
+        hr_data_names=frozenset(hr_bindings),
     )
     ready: list[dict] = []
     is_designated_okr_agent: bool | None = None
     for tool in resolved:
         name = str(tool.get("function", {}).get("name") or "")
-        if name in dynamic_mcp_bindings:
+        binding = dynamic_mcp_bindings.get(name) or hr_bindings.get(name)
+        if binding is not None:
             tool = deepcopy(tool)
-            tool[RUNTIME_TOOL_BINDING_KEY] = dynamic_mcp_bindings[name]
+            tool[RUNTIME_TOOL_BINDING_KEY] = binding
         if name in _OKR_AGENT_ONLY_TOOL_NAMES:
             if is_designated_okr_agent is None:
                 is_designated_okr_agent = (
@@ -1636,7 +1642,8 @@ async def get_runtime_agent_tools_for_llm(agent_id: uuid.UUID) -> list[dict]:
             for tool in tools
         }
         - RUNTIME_TYPED_APPLICATION_TOOL_NAMES
-        - set(dynamic_mcp_names)
+        - dynamic_mcp_names
+        - hr_bindings.keys()
         - {""}
     )
     if hidden:
@@ -4539,6 +4546,11 @@ async def execute_builtin_tool_outcome(
         "bitable_delete_record",
     }:
         return await _bitable_write_outcome(tool_name, agent_id, arguments)
+
+    if execution_binding is not None and execution_binding.get("kind") == hr_data_tools.TOOL_TYPE:
+        return await hr_data_tools.execute_bound_tool(
+            dict(execution_binding), tool_name, agent_id, runtime_tenant_id, arguments,
+        )
 
     # Dynamic MCP tools are not members of the canonical builtin registry.
     # Resolve an exact, enabled AgentTool assignment before selecting their
@@ -7555,6 +7567,44 @@ def _mcp_call_response_outcome(
         return async_outcome
     if is_error:
         return _typed_failure(summary, "mcp_tool_error")
+    # MCP screenshot providers use the same private binary store as built-in
+    # screenshot tools. Keep pixels out of text summaries and durable messages.
+    images = [block for block in result.get("content", [])
+              if isinstance(block, dict) and block.get("type") == "image"]
+    if images:
+        import base64
+        import binascii
+        from io import BytesIO
+
+        from PIL import Image
+
+        try:
+            if len(images) != 1:
+                raise ValueError("one image per MCP result is supported")
+            block = images[0]
+            mime = block.get("mimeType")
+            encoded = block.get("data")
+            if mime not in {"image/png", "image/jpeg", "image/webp"}:
+                raise ValueError("unsupported MCP image MIME type")
+            if not isinstance(encoded, str) or len(encoded) > 12 * 1024 * 1024:
+                raise ValueError("invalid or oversized MCP image")
+            raw = base64.b64decode(encoded, validate=True)
+            with Image.open(BytesIO(raw)) as image:
+                if Image.MIME.get(image.format) != mime:
+                    raise ValueError("MCP image MIME type does not match pixels")
+                if image.width * image.height > 20_000_000:
+                    raise ValueError("MCP screenshot dimensions exceed the limit")
+                image.verify()
+        except (ValueError, TypeError, binascii.Error, OSError, Image.DecompressionBombError):
+            return _typed_unknown(
+                "MCP returned invalid screenshot evidence; inspect state before retrying.",
+                "mcp_image_invalid",
+            )
+        return _typed_success(
+            summary,
+            metadata={**metadata, "mime_type": mime, "model_visible_image": True},
+            private_binary=raw,
+        )
     return _typed_success(summary, metadata=metadata)
 
 
@@ -7739,6 +7789,41 @@ async def _resolve_mcp_execution_target(
         }
 
 
+async def _mcp_runtime_request_meta(agent_id) -> dict:
+    """Opt-in MCP resource scope from Runtime facts, never model arguments.
+
+    The current Run must belong to the assigned agent. The tenant's held lanes
+    are a bounded, point-in-time snapshot used to reconcile a provider lease;
+    they do not authorize taking a lease from another tenant.
+    """
+    from app.models.agent_run import AgentRun
+
+    try:
+        run_id = uuid.UUID(sandbox_run_scope_id.get().strip())
+        scoped_agent_id = uuid.UUID(str(agent_id))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("MCP Runtime context is unavailable") from exc
+    async with async_session() as db:
+        result = await db.execute(select(AgentRun).where(
+            AgentRun.id == run_id, AgentRun.agent_id == scoped_agent_id,
+        ))
+        run = result.scalar_one_or_none()
+        if run is None:
+            raise ValueError("MCP Runtime context does not own this agent")
+        result = await db.execute(select(AgentRun.id).where(
+            AgentRun.tenant_id == run.tenant_id, AgentRun.lane_held.is_(True),
+        ).limit(257))
+        held = list(result.scalars().all())
+        active = {str(value) for value in held} | {str(run_id)}
+        if len(active) > 256:
+            raise ValueError("MCP Runtime lane snapshot exceeds its bound")
+    return {"io.clawith/runtime": {
+        "tenant_id": str(run.tenant_id), "run_id": str(run_id),
+        "agent_id": str(scoped_agent_id),
+        "active_run_ids": sorted(active),
+    }}
+
+
 async def _execute_resolved_mcp_target_outcome(
     target: dict,
     arguments: dict,
@@ -7804,7 +7889,17 @@ async def _execute_resolved_mcp_target_outcome(
         except Exception:
             direct_api_key = None
 
-    client = MCPClient(server_url, api_key=direct_api_key)
+    if config.get("runtime_context_meta") is True:
+        try:
+            request_meta = await _mcp_runtime_request_meta(agent_id)
+        except ValueError:
+            return _typed_failure(
+                "Runtime identity is unavailable; no MCP action was dispatched.",
+                "mcp_runtime_context_unavailable",
+            )
+        client = MCPClient(server_url, api_key=direct_api_key, request_meta=request_meta)
+    else:
+        client = MCPClient(server_url, api_key=direct_api_key)
     try:
         data = await client.call_tool_result(raw_name, arguments)
     except MCPTransportDetectionError:

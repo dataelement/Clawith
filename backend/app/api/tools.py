@@ -13,6 +13,7 @@ from app.core.permissions import can_manage_agent
 from app.database import get_db
 from app.models.tool import Tool, AgentTool
 from app.models.user import User
+from app.services.hr_data_tools import TOOL_TYPE
 from app.services.tool_config import (
     decrypt_sensitive_fields,
     encrypt_sensitive_fields,
@@ -175,6 +176,17 @@ def _get_sensitive_keys(config_schema: dict | None = None) -> set[str]:
     return get_sensitive_keys(config_schema)
 
 
+async def _public_tool_company_config(
+    db: AsyncSession,
+    tool: Tool,
+    tenant_id: uuid.UUID | None,
+) -> dict:
+    """Return only configuration that the settings APIs may disclose."""
+    if tool.type == TOOL_TYPE:
+        return {}
+    return await get_tool_company_config(db, tool, tenant_id)
+
+
 def _encrypt_sensitive_fields(config: dict, config_schema: dict | None = None) -> dict:
     return encrypt_sensitive_fields(config, config_schema)
 
@@ -246,7 +258,7 @@ async def list_tools(
     tools = result.scalars().all()
     response = []
     for t in tools:
-        company_config = await get_tool_company_config(db, t, target_tenant_id)
+        company_config = await _public_tool_company_config(db, t, target_tenant_id)
         response.append({
             "id": str(t.id),
             "name": t.name,
@@ -292,6 +304,9 @@ async def create_tool(
     )
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=400, detail=f"Tool '{data.name}' already exists")
+
+    if data.type == TOOL_TYPE:
+        raise HTTPException(status_code=422, detail="请通过 HR 制作和试跑自建工具")
 
     tool = Tool(
         name=data.name,
@@ -362,6 +377,9 @@ async def update_tool(
 
     update_data = data.model_dump(exclude_unset=True)
     target_tenant_id = _resolve_target_tenant_id(current_user, update_data.pop("tenant_id", None))
+
+    if tool.type == TOOL_TYPE and set(update_data) - {"enabled"}:
+        raise HTTPException(status_code=409, detail="请通过 HR 制作并试跑新版本")
 
     if "config" in update_data:
         config_value = meaningful_config(update_data.pop("config") or {})
@@ -811,8 +829,8 @@ async def get_agent_tool_config(
 
     # Decrypt both configs using the tool's config_schema for field type awareness
     schema = tool.config_schema
-    raw_global = await get_tool_company_config(db, tool, agent.tenant_id)
-    raw_agent = _decrypt_sensitive_fields(at.config if at else {}, schema)
+    raw_global = await _public_tool_company_config(db, tool, agent.tenant_id)
+    raw_agent = {} if tool.type == TOOL_TYPE else _decrypt_sensitive_fields(at.config if at else {}, schema)
 
     # Mask sensitive fields in global config for display
     masked_global = mask_sensitive_fields(raw_global, schema)
@@ -854,6 +872,8 @@ async def update_agent_tool_config(
         tool_for_schema, agent.tenant_id, await _load_agent_tool_assignments(db, agent_id)
     ):
         raise HTTPException(status_code=404, detail="Tool not found")
+    if tool_for_schema.type == TOOL_TYPE:
+        raise HTTPException(status_code=409, detail="HR 自建工具没有可编辑的员工级配置")
     encrypted_config = _encrypt_sensitive_fields(data.config, tool_for_schema.config_schema if tool_for_schema else None)
 
     at_r = await db.execute(
@@ -924,7 +944,7 @@ async def get_agent_tools_with_config(
 
         # Decrypt tenant/company config for the frontend. Builtin tool configs
         # are tenant-scoped via tenant_settings, not shared Tool.config.
-        raw_global = await get_tool_company_config(db, t, agent_obj2.tenant_id)
+        raw_global = await _public_tool_company_config(db, t, agent_obj2.tenant_id)
 
         # Fallback: resolve api_key from system_settings for tools that store
         # their key there (e.g. Jina). Only if Tool.config doesn't have it.
@@ -945,7 +965,8 @@ async def get_agent_tools_with_config(
             if system_keys_cache[ss_key]:
                 raw_global["api_key"] = system_keys_cache[ss_key]
 
-        raw_agent = _decrypt_sensitive_fields((at.config if at else {}) or {}, t.config_schema)
+        raw_agent = ({} if t.type == TOOL_TYPE
+                     else _decrypt_sensitive_fields((at.config if at else {}) or {}, t.config_schema))
 
         # Mask sensitive fields in global_config so users can see that a key
         # is configured at the company level without exposing the full value.
@@ -1043,7 +1064,7 @@ async def get_category_config(
     raw_global: dict = {}
     cat_schema: dict | None = None
     for ct in all_cat_tools.scalars():
-        company_config = await get_tool_company_config(db, ct, agent.tenant_id)
+        company_config = await _public_tool_company_config(db, ct, agent.tenant_id)
         if company_config:
             cat_schema = ct.config_schema
             raw_global = company_config

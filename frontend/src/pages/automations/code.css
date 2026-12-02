@@ -1,0 +1,19 @@
+.auto-shell .auto-code-editor {
+  width: 100%;
+  min-height: 360px;
+  resize: vertical;
+  font:
+    13px/1.7 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  padding: 18px;
+  border-radius: 10px;
+  tab-size: 4;
+}
+.auto-shell .auto-library > select {
+  width: 100%;
+  margin-top: 10px;
+}

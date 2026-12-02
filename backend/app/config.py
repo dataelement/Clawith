@@ -90,6 +90,7 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     SECRET_KEY: str = "change-me-in-production"
     API_PREFIX: str = "/api"
+    HR_AUTHORING_MCP_SOURCES: dict[str, dict] = Field(default_factory=dict)
 
     # Database
     DATABASE_URL: str = "postgresql+asyncpg://clawith:clawith@localhost:5432/clawith"

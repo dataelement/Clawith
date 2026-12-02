@@ -35,6 +35,7 @@ import {
 } from '@tabler/icons-react';
 import { useAppStore } from '../stores';
 import TalentMarketModal from '../components/TalentMarketModal';
+import { ModelSettingsGuide } from '../components/ModelSettingsGuide';
 
 /* ────── Tabler Icons ────── */
 const SidebarIcons = {
@@ -452,6 +453,7 @@ export default function Layout() {
     const [notifCategory, setNotifCategory] = useState<string>('all');
     const [selectedNotification, setSelectedNotification] = useState<any | null>(null);
     const [showTenantMenu, setShowTenantMenu] = useState(false);
+    const [showModelSettingsGuide, setShowModelSettingsGuide] = useState(false);
     const [showTenantSetupModal, setShowTenantSetupModal] = useState(false);
     const [tenantSearch, setTenantSearch] = useState('');
     const [joinInviteCode, setJoinInviteCode] = useState('');
@@ -882,6 +884,7 @@ export default function Layout() {
                 <button
                     type="button"
                     className="tenant-switcher-action"
+                    data-tour-target="company-settings"
                     onClick={() => {
                         setShowTenantMenu(false);
                         navigate('/enterprise');
@@ -1053,6 +1056,7 @@ export default function Layout() {
                             <span className="sidebar-item-icon" style={{ display: 'flex' }}>{SidebarIcons.home}</span>
                             <span className="sidebar-item-text">{t('nav.dashboard')}</span>
                         </NavLink>
+                        <NavLink to="/automations" className={({ isActive }) => `sidebar-item ${isActive ? 'active' : ''}`}><span className="sidebar-item-icon">▣</span><span className="sidebar-item-text">{t('nav.automations', '桌面自动化')}</span></NavLink>
                         <NavLink to="/okr" className={({ isActive }) => `sidebar-item ${isActive ? 'active' : ''}`}>
                             <span className="sidebar-item-icon" style={{ display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
                                 {/* OKR target icon */}
@@ -1384,7 +1388,12 @@ export default function Layout() {
             )}
 
             <main className={`main-content${isChatPage ? ' chat-page' : ''}${isAgentSettingsPage ? ' agent-settings-page' : ''}${isGroupsPage ? ' groups-shell' : ''}`}>
-                <Outlet context={{ openTalentMarket: () => setShowTalentMarket(true) }} />
+                <Outlet context={{ openTalentMarket: () => setShowTalentMarket(true), startModelSettingsGuide: () => {
+                    if (!canAccessCompanySettings) return;
+                    setShowTenantMenu(false);
+                    setShowAccountMenu(false);
+                    setShowModelSettingsGuide(true);
+                } }} />
             </main>
 
             {showAccountSettings && (
@@ -1399,6 +1408,10 @@ export default function Layout() {
                 open={showTalentMarket}
                 onClose={() => setShowTalentMarket(false)}
             />
+            {showModelSettingsGuide && canAccessCompanySettings && !showCompanyTour && (
+                <ModelSettingsGuide pathname={location.pathname} hash={location.hash} menuOpen={showTenantMenu}
+                    isChinese={!!isChinese} onDismiss={() => setShowModelSettingsGuide(false)} />
+            )}
             {showCompanyTour && (
                 <CompanyTourOverlay
                     assistantId={tourAssistantId}

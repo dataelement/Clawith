@@ -1,0 +1,533 @@
+"""Model-free HTTP MCP adapter for one isolated Cua Driver desktop."""
+import asyncio
+import base64
+from contextlib import asynccontextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import time
+import uuid
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+import uvicorn
+from browser_guest import Browser, SnapshotChanged
+from business_browser import BusinessBrowser
+
+browser=Browser()
+
+os.environ['PATH']='C:/Clawith/Python;'+os.environ.get('PATH','')
+STATE = Path('C:/Clawith/state')
+TOKEN = Path('C:/Clawith/private/token').read_text(encoding="utf-8").strip()
+SAFE = {'list_apps','list_windows','get_window_state','get_desktop_state',
+        'get_accessibility_tree','get_screen_size','click','double_click','right_click',
+        'type_text','press_key','hotkey','scroll','drag','set_value','launch_app'}
+READS = {'list_apps','list_windows','get_window_state','get_desktop_state',
+         'get_accessibility_tree','get_screen_size'}
+
+def compact_schema(value):
+    """Keep native parameter constraints while bounding repeated prose."""
+    if isinstance(value,dict):
+        return {k:(v[:220] if k=='description' and isinstance(v,str) else compact_schema(v))
+                for k,v in value.items()}
+    if isinstance(value,list):return [compact_schema(v)for v in value]
+    return value
+
+
+def recording_events(action, params, width, height):
+    """Validate an entire manual input batch before submitting any OS input."""
+    if action in {'click','double_click','right_click'}:
+        x,y=params.get('x'),params.get('y')
+        if not all(isinstance(v,(int,float)) and not isinstance(v,bool) for v in (x,y)) or not (0<=x<width and 0<=y<height):
+            raise ValueError('Invalid desktop coordinates; no action was dispatched')
+        button='right' if action=='right_click' else 'left'
+        return [('move',round(x*65535/max(1,width-1)),round(y*65535/max(1,height-1)))]+[(button,up) for _ in range(2 if action=='double_click' else 1) for up in (False,True)]
+    if action=='type_text':
+        value=params.get('text')
+        if not isinstance(value,str) or not value or len(value)>8000:
+            raise ValueError('Invalid text; no action was dispatched')
+        data=value.encode('utf-16-le')
+        return [('unicode',int.from_bytes(data[i:i+2],'little'),up) for i in range(0,len(data),2) for up in (False,True)]
+    if action in {'press_key','hotkey'}:
+        keys={'return':13,'enter':13,'tab':9,'escape':27,'esc':27,'backspace':8,'delete':46,'space':32,'left':37,'up':38,'right':39,'down':40,'home':36,'end':35,'pageup':33,'pagedown':34,'insert':45}
+        keys.update({chr(n):n for n in range(65,91)})
+        keys.update({str(n):ord(str(n)) for n in range(10)})
+        keys.update({'f'+str(n):111+n for n in range(1,13)})
+        key=params.get('key','');mods=params.get('modifiers',[])
+        lookup=key.upper() if isinstance(key,str) and len(key)==1 and key.isalpha() else key.lower() if isinstance(key,str) else ''
+        if lookup not in keys or not isinstance(mods,list) or len(mods)>4 or any(m not in {'ctrl','shift','alt','win'} for m in mods):
+            raise ValueError('Unsupported desktop key; no action was dispatched')
+        modifiers=[{'ctrl':17,'shift':16,'alt':18,'win':91}[m] for m in dict.fromkeys(mods)]
+        return [('key',m,False) for m in modifiers]+[('key',keys[lookup],False),('key',keys[lookup],True)]+[('key',m,True) for m in reversed(modifiers)]
+    if action=='scroll':
+        direction=params.get('direction');amount=params.get('amount',3)
+        if direction not in {'up','down','left','right'} or not isinstance(amount,int) or isinstance(amount,bool) or not 1<=amount<=20:
+            raise ValueError('Invalid scroll; no action was dispatched')
+        return [('wheel',amount*120*(1 if direction in {'up','right'} else -1),direction in {'left','right'})]
+    raise ValueError('Unsupported manual desktop action; no action was dispatched')
+
+
+def recording_input(action, params):
+    """Physical input in this user's isolated console; never activates a guessed HWND."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    class Mouse(c.Structure):
+        _fields_=[('dx',w.LONG),('dy',w.LONG),('mouseData',w.DWORD),('dwFlags',w.DWORD),('time',w.DWORD),('dwExtraInfo',c.c_size_t)]
+    class Keyboard(c.Structure):
+        _fields_=[('wVk',w.WORD),('wScan',w.WORD),('dwFlags',w.DWORD),('time',w.DWORD),('dwExtraInfo',c.c_size_t)]
+    class Union(c.Union):
+        _fields_=[('mi',Mouse),('ki',Keyboard)]
+    class Input(c.Structure):
+        _anonymous_=('event',)
+        _fields_=[('type',w.DWORD),('event',Union)]
+    u=c.WinDLL('user32',use_last_error=True)
+    u.SendInput.argtypes=[w.UINT,c.POINTER(Input),c.c_int];u.SendInput.restype=w.UINT
+    u.SetThreadDpiAwarenessContext.argtypes=[c.c_void_p];u.SetThreadDpiAwarenessContext.restype=c.c_void_p
+    previous=u.SetThreadDpiAwarenessContext(c.c_void_p(-4))
+    try:
+        # The current provider owns one primary display. Refuse ambiguous geometry.
+        if u.GetSystemMetrics(76)!=0 or u.GetSystemMetrics(77)!=0 or u.GetSystemMetrics(80)!=1:
+            raise ValueError('Unsupported display origin; no action was dispatched')
+        plan=recording_events(action,params,u.GetSystemMetrics(78),u.GetSystemMetrics(79))
+        events=[]
+        for entry in plan:
+            e=Input()
+            if entry[0] in {'key','unicode'}:
+                e.type=1
+                scan=entry[1] if entry[0]=='unicode' else u.MapVirtualKeyW(entry[1],0)
+                flags=(4 if entry[0]=='unicode' else 8|(1 if entry[1] in {33,34,35,36,37,38,39,40,45,46,91} else 0))|(2 if entry[2] else 0)
+                e.ki=Keyboard(0,scan,flags,0,0)
+            else:
+                e.type=0
+                if entry[0]=='move':e.mi=Mouse(entry[1],entry[2],0,0x0001|0x8000|0x4000,0,0)
+                elif entry[0]=='wheel':e.mi=Mouse(0,0,entry[1]&0xffffffff,0x1000 if entry[2] else 0x0800,0,0)
+                else:e.mi=Mouse(0,0,0,({'left':(2,4),'right':(8,16)}[entry[0]])[int(entry[1])],0,0)
+            events.append(e)
+        array=(Input*len(events))(*events)
+        submitted=u.SendInput(len(events),array,c.sizeof(Input))
+        if submitted!=len(events):
+            raise RuntimeError('Unknown desktop input outcome; inspect the screen before continuing. No automatic replay.')
+        return {'content':[{'type':'text','text':'Desktop input submitted; inspect the updated screen.'}],'structuredContent':{'input_backend':'win32_send_input','submitted_events':submitted}}
+    finally:
+        if previous:u.SetThreadDpiAwarenessContext(previous)
+
+
+def recording_desktop():
+    """Capture fresh console pixels after physical input, outside Cua's state cache."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    import struct,zlib
+    u=c.WinDLL('user32',use_last_error=True);g=c.WinDLL('gdi32',use_last_error=True)
+    u.GetDC.argtypes=[w.HWND];u.GetDC.restype=w.HDC
+    u.ReleaseDC.argtypes=[w.HWND,w.HDC]
+    g.CreateCompatibleDC.argtypes=[w.HDC];g.CreateCompatibleDC.restype=w.HDC
+    g.CreateDIBSection.argtypes=[w.HDC,c.c_void_p,w.UINT,c.POINTER(c.c_void_p),w.HANDLE,w.DWORD];g.CreateDIBSection.restype=w.HANDLE
+    g.SelectObject.argtypes=[w.HDC,w.HANDLE];g.SelectObject.restype=w.HANDLE
+    g.BitBlt.argtypes=[w.HDC,c.c_int,c.c_int,c.c_int,c.c_int,w.HDC,c.c_int,c.c_int,w.DWORD]
+    g.DeleteObject.argtypes=[w.HANDLE];g.DeleteDC.argtypes=[w.HDC]
+    u.SetThreadDpiAwarenessContext.argtypes=[c.c_void_p];u.SetThreadDpiAwarenessContext.restype=c.c_void_p
+    previous=u.SetThreadDpiAwarenessContext(c.c_void_p(-4));dc=None;memory=None;bitmap=None;old=None
+    try:
+        width,height=u.GetSystemMetrics(0),u.GetSystemMetrics(1)
+        if u.GetSystemMetrics(80)!=1 or not 1<=width*height<=16000000:raise RuntimeError('Unsupported recording display geometry')
+        header=struct.pack('<IiiHHIIiiII',40,width,-height,1,32,0,width*height*4,0,0,0,0)
+        info=c.create_string_buffer(header);bits=c.c_void_p();dc=u.GetDC(None);memory=g.CreateCompatibleDC(dc)
+        bitmap=g.CreateDIBSection(dc,info,0,c.byref(bits),None,0)
+        if not dc or not memory or not bitmap or not bits.value:raise RuntimeError('Desktop capture allocation failed')
+        old=g.SelectObject(memory,bitmap)
+        if not g.BitBlt(memory,0,0,width,height,dc,0,0,0x00CC0020|0x40000000):raise RuntimeError('Desktop capture failed')
+        raw=c.string_at(bits,width*height*4);rgb=bytearray(width*height*3)
+        rgb[0::3]=raw[2::4];rgb[1::3]=raw[1::4];rgb[2::3]=raw[0::4]
+        rows=b''.join(b'\x00'+rgb[i:i+width*3] for i in range(0,len(rgb),width*3))
+        def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
+        png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',width,height,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(rows,3))+chunk(b'IEND',b'')
+        if len(png)>8*1024*1024:raise RuntimeError('Recording capture exceeds 8 MiB')
+        return {'content':[{'type':'image','data':base64.b64encode(png).decode(),'mimeType':'image/png'}],'structuredContent':{'screenshot_width':width,'screenshot_height':height,'recording_input_backend':'win32_send_input'}}
+    finally:
+        if old and memory:g.SelectObject(memory,old)
+        if bitmap:g.DeleteObject(bitmap)
+        if memory:g.DeleteDC(memory)
+        if dc:u.ReleaseDC(None,dc)
+        if previous:u.SetThreadDpiAwarenessContext(previous)
+
+
+def recording_windows():
+    """Enumerate current HWNDs after input; do not reuse cached accessibility snapshots."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    u=c.WinDLL('user32',use_last_error=True);k=c.WinDLL('kernel32',use_last_error=True)
+    callback=c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
+    u.EnumWindows.argtypes=[callback,w.LPARAM];u.GetWindowTextW.argtypes=[w.HWND,w.LPWSTR,c.c_int]
+    u.GetWindowRect.argtypes=[w.HWND,c.POINTER(w.RECT)];u.GetWindowThreadProcessId.argtypes=[w.HWND,c.POINTER(w.DWORD)]
+    u.IsWindowVisible.argtypes=[w.HWND];u.IsIconic.argtypes=[w.HWND]
+    k.OpenProcess.argtypes=[w.DWORD,w.BOOL,w.DWORD];k.OpenProcess.restype=w.HANDLE
+    k.QueryFullProcessImageNameW.argtypes=[w.HANDLE,w.DWORD,w.LPWSTR,c.POINTER(w.DWORD)];k.CloseHandle.argtypes=[w.HANDLE]
+    values=[]
+    @callback
+    def visit(hwnd,unused):
+        if len(values)>=300:return False
+        if not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):return True
+        rect=w.RECT();pid=w.DWORD();title=c.create_unicode_buffer(1024)
+        if not u.GetWindowRect(hwnd,c.byref(rect)) or rect.right<=rect.left or rect.bottom<=rect.top:return True
+        u.GetWindowTextW(hwnd,title,len(title));u.GetWindowThreadProcessId(hwnd,c.byref(pid))
+        handle=k.OpenProcess(0x1000,False,pid.value);path=c.create_unicode_buffer(2048);size=w.DWORD(len(path));app=''
+        if handle:
+            try:
+                if k.QueryFullProcessImageNameW(handle,0,path,c.byref(size)):app=path.value.replace('\\','/').rsplit('/',1)[-1]
+            finally:k.CloseHandle(handle)
+        values.append({'window_id':int(hwnd),'pid':pid.value,'title':title.value,'app_name':app,'z_index':10000-len(values),'is_on_screen':True,'minimized':False,'bounds':{'x':rect.left,'y':rect.top,'width':rect.right-rect.left,'height':rect.bottom-rect.top}})
+        return True
+    u.EnumWindows(visit,0)
+    return {'content':[{'type':'text','text':json.dumps({'windows':values},ensure_ascii=False)}],'structuredContent':{'windows':values}}
+
+
+class Driver:
+    def __init__(self):
+        self.proc = None
+        self.pending = {}
+        self.counter = 0
+        self.tools = {}
+        self.lock = asyncio.Lock()
+        self.owner = None
+        self.owner_context = None
+        self.expires = 0
+        self.navigation_stage = "idle"
+
+    async def start(self):
+        self.log = Path('C:/Clawith/out/driver.log').open('ab')
+        self.proc = await asyncio.create_subprocess_exec(
+            'C:/Clawith/cua/cua-driver.exe', 'mcp', '--direct', '--no-overlay',
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=self.log, limit=16*1024*1024)
+        self.reader = asyncio.create_task(self.read())
+        await self.request('initialize', {'protocolVersion':'2025-03-26',
+            'capabilities':{},'clientInfo':{'name':'Clawith-Cua-atomic-adapter','version':'1'}},timeout=120)
+        await self.send({'jsonrpc':'2.0','method':'notifications/initialized'})
+        reply = await self.request('tools/list', {})
+        self.tools = {t['name']:t for t in reply.get('result',{}).get('tools',[]) if t['name'] in SAFE}
+        if not self.tools:
+            raise RuntimeError('Cua Driver advertised no permitted tools')
+        Path('C:/Clawith/out/native-tool-schemas.json').write_text(json.dumps(self.tools,ensure_ascii=False,indent=2),encoding="utf-8")
+
+    async def send(self, body):
+        self.proc.stdin.write((json.dumps(body)+'\n').encode())
+        await self.proc.stdin.drain()
+
+    async def request(self, method, params, timeout=40):
+        self.counter += 1
+        ident = self.counter
+        future = asyncio.get_running_loop().create_future()
+        self.pending[ident] = future
+        try:
+            async with asyncio.timeout(timeout):
+                await self.send({'jsonrpc':'2.0','id':ident,'method':method,'params':params})
+                return await future
+        finally:
+            self.pending.pop(ident,None)
+
+    async def read(self):
+        try:
+            while line := await self.proc.stdout.readline():
+                msg = json.loads(line)
+                future = self.pending.get(msg.get('id'))
+                if future and not future.done():
+                    future.set_result(msg)
+        finally:
+            for f in list(self.pending.values()):
+                if not f.done(): f.set_exception(RuntimeError('Cua Driver connection closed'))
+
+    async def stop(self):
+        if self.proc and self.proc.returncode is None:
+            self.proc.terminate()
+            try: await asyncio.wait_for(self.proc.wait(),3)
+            except TimeoutError:
+                self.proc.kill()
+                await self.proc.wait()
+        if getattr(self,'reader',None):
+            self.reader.cancel()
+            await asyncio.gather(self.reader,return_exceptions=True)
+        if getattr(self,'log',None): self.log.close()
+
+    async def navigate_business(self, sid, ident):
+        if not isinstance(sid,str) or not re.fullmatch('[a-zA-Z0-9_-]{6,80}',sid):
+            raise ValueError('Invalid browser task')
+        if not isinstance(ident,str) or not re.fullmatch('[a-zA-Z0-9_-]{6,80}',ident):
+            raise ValueError('Invalid browser receipt')
+        self.navigation_stage="task_lock"
+        async with self.lock:
+            self.navigation_stage="receipt"
+            if self.owner!=sid or time.monotonic()>=self.expires or (STATE/'closed'/sid).exists():
+                raise ValueError('Browser task is no longer active; no navigation was dispatched')
+            receipt=STATE/'calls'/f'{sid}-{ident}.json'
+            if not receipt.exists():raise ValueError('Browser preparation receipt is missing')
+            saved=json.loads(receipt.read_text(encoding='utf-8'))
+            if 'browser_urls' not in saved:raise ValueError('Not a prepared browser action')
+            if 'navigation' in saved:
+                if saved['navigation']=='completed':return {'ok':True}
+                raise ValueError('Prior navigation outcome is unknown; inspect desktop before continuing')
+            saved['navigation']='dispatched'
+            receipt.write_text(json.dumps(saved,ensure_ascii=False),encoding='utf-8')
+            self.navigation_stage='browser_lock'
+            async with browser.lock:
+                self.navigation_stage='url_open'
+                await business_browser.navigate(saved['browser_urls'])
+            self.navigation_stage='receipt_complete'
+            saved['navigation']='completed'
+            receipt.write_text(json.dumps(saved,ensure_ascii=False),encoding='utf-8')
+            return {'ok':True}
+
+    async def call(self, args, runtime=None):
+        if not isinstance(args,dict) or set(args)-{'action','params','session_id','request_id'}:
+            raise ValueError('Unsupported arguments')
+        action=args.get('action'); params=args.get('params',{})
+        if not isinstance(params,dict): raise ValueError('params must be an object')
+        params=dict(params)
+        if action=='help':
+            name=params.get('name')
+            if name and name not in self.tools: raise ValueError('Unknown action schema')
+            definition={'name':name,'inputSchema':compact_schema(self.tools[name]['inputSchema'])} if name else sorted(self.tools)
+            return {'content':[{'type':'text','text':json.dumps({'tools':definition,
+                'usage':'For exact schema use action=help, params={name:ACTION}. Runtime automatically owns the desktop session; omit session_id and params.session. Do not change sessions to recover an error. Writes need request_id: fresh for a new action, same for an identical retry. Input targets this VM interactive desktop. Discover actual Windows application names and use exact native schemas.'},ensure_ascii=False)}]}
+        if runtime is not None:
+            sid='run_'+runtime['run_id'].replace('-','')
+            params={k:v for k,v in params.items()if k!='session'}
+        else:
+            sid=args.get('session_id')
+        if not isinstance(sid,str) or not re.fullmatch('[a-zA-Z0-9_-]{6,80}',sid):
+            raise ValueError('Provide session_id of 6-80 letters, digits, _ or -')
+        closed=STATE/'closed'/sid
+        if runtime is None and closed.exists() and action!='release':
+            raise ValueError('This session was released. Use a NEW session_id for a new task; no action was dispatched.')
+        manual=params.pop('_recording_input',False)
+        if not isinstance(manual,bool):raise ValueError('Invalid recording input selector; no action was dispatched')
+        if manual and (runtime is not None or not re.fullmatch('record_[a-f0-9]{32}',sid)):
+            raise ValueError('Physical recording input requires an authorized manual recording; no action was dispatched')
+        async with self.lock:
+            if action=='release':
+                # A task that never acquired native input can release its host
+                # lease without inspecting or changing another task's session.
+                if self.owner==sid:
+                    ended=await self.request('tools/call',{'name':'end_session','arguments':{'session':sid}})
+                    if not isinstance(ended.get('result'),dict) or ended['result'].get('isError'):
+                        raise RuntimeError('Native desktop release remains unconfirmed')
+                    self.owner=None;self.owner_context=None
+                if runtime is None:closed.touch()
+                return {'content':[{'type':'text','text':'Desktop session released; existing application state remains.'}]}
+            if self.owner and self.owner!=sid:
+                expired=time.monotonic()>=self.expires
+                finished=(runtime is not None and self.owner_context is not None
+                    and runtime['tenant_id']==self.owner_context['tenant_id']
+                    and self.owner_context['run_id'] not in runtime['active_run_ids'])
+                if expired or finished:
+                    ended=await self.request('tools/call',{'name':'end_session','arguments':{'session':self.owner}})
+                    if ended.get('result',{}).get('isError'):
+                        raise ValueError('Previous desktop session could not be released; no action was dispatched')
+                    with Path('C:/Clawith/out/leases.jsonl').open('a',encoding='utf-8')as log:
+                        log.write(json.dumps({'at':time.time(),'event':'released','session':self.owner,
+                            'reason':'runtime_lane_released'if finished else'lease_expired'})+'\n')
+                    self.owner=None;self.owner_context=None
+            if self.owner and self.owner!=sid and time.monotonic()<self.expires:
+                remaining=max(1,int(self.expires-time.monotonic()))
+                raise ValueError(f'Desktop is in use by another active task. Do not invent a new session or force release it. Retry after that task finishes (lease remaining {remaining}s); no action was dispatched.')
+            if action not in self.tools: raise ValueError('Action is not exposed; use help')
+            ident=args.get('request_id')
+            write=action not in READS
+            if write and (not isinstance(ident,str) or not re.fullmatch('[a-zA-Z0-9_-]{6,80}',ident)):
+                raise ValueError('Each write needs request_id; retry a write with the same id')
+            if 'session' in params and params['session']!=sid:
+                raise ValueError('Native session must match session_id')
+            if 'delivery_mode' in self.tools[action]['inputSchema'].get('properties',{}):
+                params={'delivery_mode':'foreground',**params}
+            prior_owner=self.owner
+            # Reads renew this already-authorized native session idempotently after idle.
+            # Closed manual labels were rejected above; never replay an input here.
+            if (runtime is not None and prior_owner!=sid) or action in READS:
+                started=await self.request('tools/call',{'name':'start_session','arguments':{'session':sid}})
+                if started.get('result',{}).get('isError'):
+                    return started['result']
+            self.owner=sid; self.expires=time.monotonic()+300
+            self.owner_context=runtime
+            params={**params,'session':sid}
+            fingerprint=hashlib.sha256(json.dumps([action,params,{'recording_input':True}] if manual else [action,params],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+            receipt=STATE/'calls'/f'{sid}-{ident}.json' if write else None
+            if receipt and receipt.exists():
+                saved=json.loads(receipt.read_text(encoding="utf-8"))
+                if saved['fingerprint']!=fingerprint: raise ValueError('request_id already used with different arguments')
+                return saved.get('result',{'isError':True,'content':[{'type':'text','text':'Prior action outcome unknown. Inspect fresh desktop state; no replay performed.'}]})
+            if receipt:
+                receipt.write_text(json.dumps({'fingerprint':fingerprint,'status':'dispatched'}),encoding='utf-8');receipt.chmod(0o600)
+            started=time.monotonic()
+            managed_browser=(action=='launch_app' and str(params.get('path','')).replace('\\','/').rsplit('/',1)[-1].lower()=='msedge.exe')
+            try:
+                if runtime is None and re.fullmatch('record_[a-f0-9]{32}',sid) and action in {'get_desktop_state','list_windows'}:
+                    result=recording_desktop() if action=='get_desktop_state' else recording_windows()
+                    response={'result':result}
+                elif managed_browser:
+                    result=await business_browser.prepare(params.get('additional_arguments',[]))
+                    response={'result':result}
+                elif manual:
+                    result=recording_input(action,params)
+                    response={'result':result}
+                else:
+                    response=await self.request('tools/call',{'name':action,'arguments':params})
+                    result=response.get('result')
+                if not isinstance(result,dict):
+                    raise RuntimeError('Driver returned invalid result: '+str(response.get('error',{}))[:400])
+            except (TimeoutError,RuntimeError) as exc:
+                result={'isError':True,'content':[{'type':'text','text':('Business browser did not become controllable. Inspect the cloud desktop before a new attempt; no automatic replay.' if managed_browser else f'Unknown action outcome ({type(exc).__name__}); inspect desktop before retrying. No automatic replay.')}]}
+            if action in READS and not result.get('isError'):
+                result.setdefault('structuredContent',{})['recording_input_backend']='win32_send_input'
+                result['structuredContent']['recording_protocol']=2
+            elapsed=round(time.monotonic()-started,3)
+            with Path('C:/Clawith/out/calls.jsonl').open('a',encoding='utf-8')as log:
+                log.write(json.dumps({'action':action,'session_id':sid,'request_id':ident,
+                    'seconds':elapsed,'isError':bool(result.get('isError'))})+'\n')
+            if receipt:
+                saved={'fingerprint':fingerprint,'status':'returned','result':result}
+                if result.get('structuredContent',{}).get('business_browser_prepared'):
+                    saved['browser_urls']=params.get('additional_arguments',[])
+                receipt.write_text(json.dumps(saved,ensure_ascii=False),encoding='utf-8');receipt.chmod(0o600)
+            self.expires=time.monotonic()+300
+            if not write and result.get('isError') and prior_owner!=sid:
+                self.owner=None;self.owner_context=None
+            return result
+
+
+driver=Driver()
+business_browser=BusinessBrowser(browser)
+
+@asynccontextmanager
+async def lifespan(app):
+    (STATE/'calls').mkdir(parents=True,exist_ok=True)
+    (STATE/'closed').mkdir(parents=True,exist_ok=True)
+    try:
+        await driver.start()
+        yield
+    finally:
+        try:
+            await business_browser.stop()
+        finally:
+            await driver.stop()
+
+app=FastAPI(lifespan=lifespan)
+
+@app.get('/health')
+async def health():
+    return {'ready':bool(driver.tools) and driver.proc.returncode is None,
+        'browser_sync_protocol':24,'browser_navigation_stage':driver.navigation_stage,'business_browser_stage':business_browser.stage,'browser_connected':browser.connected,'recording_protocol':2,'recording_input_backend':'win32_send_input','driver':'0.37.0','platform':os.name,'model_calls':0,'tools':sorted(driver.tools)}
+
+@app.post('/browser/close')
+async def browser_close(req:Request):
+    if not secrets.compare_digest(req.headers.get('authorization',''),'Bearer '+TOKEN):
+        return JSONResponse({'error':'Unauthorized'},status_code=401)
+    await business_browser.stop()
+    return {'ok':True}
+
+@app.post('/browser/open')
+async def browser_open(req:Request):
+    if not secrets.compare_digest(req.headers.get('authorization',''),'Bearer '+TOKEN):
+        return JSONResponse({'error':'Unauthorized'},status_code=401)
+    return await business_browser.prepare()
+
+@app.post('/browser/navigate')
+async def browser_navigate(req:Request):
+    if not secrets.compare_digest(req.headers.get('authorization',''),'Bearer '+TOKEN):
+        return JSONResponse({'error':'Unauthorized'},status_code=401)
+    raw=await req.body()
+    if len(raw)>4096:return JSONResponse({'error':'Request too large'},status_code=413)
+    try:
+        body=json.loads(raw)
+        async with asyncio.timeout(35):
+            return await driver.navigate_business(body.get('session'),body.get('request_id'))
+    except (ValueError,RuntimeError,TimeoutError) as exc:
+        detail=str(exc)[:200] or type(exc).__name__
+        Path('C:/Clawith/private/browser-navigation-error.json').write_text(json.dumps({'stage':driver.navigation_stage,'error':detail}))
+        return JSONResponse({'error':detail},status_code=409)
+
+@app.get('/browser/snapshot')
+@app.post('/browser/snapshot')
+async def browser_snapshot(req:Request):
+    if not secrets.compare_digest(req.headers.get('authorization',''),'Bearer '+TOKEN):
+        return JSONResponse({'error':'Unauthorized'},status_code=401)
+    hints=[]
+    if req.method=='POST':
+        raw=await req.body()
+        if len(raw)>2*1024*1024:return JSONResponse({'error':'Request too large'},status_code=413)
+        try:body=json.loads(raw)
+        except ValueError:return JSONResponse({'error':'Invalid origin hints'},status_code=400)
+        if not isinstance(body,dict) or set(body)!={'origins'} or not isinstance(body['origins'],list) or len(body['origins'])>128:
+            return JSONResponse({'error':'Invalid origin hints'},status_code=400)
+        hints=body['origins']
+    try:
+        async with asyncio.timeout(10):
+            async with browser.lock:return await browser.snapshot(hints)
+    except (RuntimeError,TimeoutError,KeyError) as exc:
+        return JSONResponse({'error':str(exc)[:200] or type(exc).__name__},status_code=409)
+
+@app.post('/browser/apply')
+async def browser_apply(req:Request):
+    if not secrets.compare_digest(req.headers.get('authorization',''),'Bearer '+TOKEN):
+        return JSONResponse({'error':'Unauthorized'},status_code=401)
+    raw=bytearray()
+    async for chunk in req.stream():
+        raw.extend(chunk)
+        if len(raw)>5*1024*1024:return JSONResponse({'error':'Request too large'},status_code=413)
+    try:body=json.loads(raw)
+    except ValueError:return JSONResponse({'error':'Invalid browser state'},status_code=400)
+    if not isinstance(body,dict) or set(body)!={'state','expected'} or not isinstance(body['state'],dict):
+        return JSONResponse({'error':'Invalid browser state'},status_code=400)
+    try:
+        async with asyncio.timeout(10):
+            async with browser.lock:return await browser.apply(body['state'],body['expected'])
+    except SnapshotChanged:
+        return JSONResponse({'code':'snapshot_changed','applied':False},status_code=409)
+    except (RuntimeError,TimeoutError,KeyError) as exc:
+        return JSONResponse({'error':str(exc)[:200] or type(exc).__name__},status_code=409)
+
+SCHEMA={'type':'object','properties':{
+ 'action':{'type':'string','enum':sorted(SAFE|{'help','release'})},
+ 'params':{'type':'object','description':'Cua Driver native parameters; help returns exact parameter schemas.','additionalProperties':True},
+ 'request_id':{'type':'string','description':'Required for each write action. Use a fresh id for a new action, reuse only when retrying that same action.'}
+},'required':['action'],'additionalProperties':False}
+
+@app.post('/mcp')
+async def mcp(req:Request):
+    if not secrets.compare_digest(req.headers.get('authorization',''),'Bearer '+TOKEN):
+        return JSONResponse({'error':'Unauthorized'},status_code=401)
+    raw=await req.body()
+    if len(raw)>131072:return JSONResponse({'error':'Request too large'},status_code=413)
+    body=json.loads(raw); ident=body.get('id'); method=body.get('method')
+    result={}
+    try:
+        if method=='initialize':result={'protocolVersion':'2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'clawith-cua-driver-atomic','version':'1'}}
+        elif method=='tools/list':result={'tools':[{'name':'computer','description':
+            'Direct model-free Cua Driver control of an isolated Windows VM desktop. Runtime automatically binds and releases task sessions: do not supply session_id or params.session. First read get_desktop_state/list_apps; use help params={name:ACTION} for exact params. Writes need request_id. Use list_apps to discover installed browser applications before launch_app. Read state after writes; release when finished. No child model calls; never controls the user Mac.',
+            'inputSchema':SCHEMA}]}
+        elif method=='tools/call':
+            p=body.get('params',{})
+            if p.get('name')!='computer':raise ValueError('Unknown tool')
+            runtime=(p.get('_meta')or{}).get('io.clawith/runtime')
+            if runtime is not None:
+                if not isinstance(runtime,dict):raise ValueError('Invalid Runtime metadata')
+                for key in ['tenant_id','run_id','agent_id']:
+                    value=runtime.get(key)
+                    if not isinstance(value,str):raise ValueError('Invalid Runtime identity')
+                    runtime[key]=str(uuid.UUID(value))
+                active=runtime.get('active_run_ids')
+                if not isinstance(active,list)or len(active)>256:raise ValueError('Invalid Runtime lane snapshot')
+                if any(not isinstance(v,str)for v in active):raise ValueError('Invalid Runtime lane ID')
+                runtime['active_run_ids']=[str(uuid.UUID(v))for v in active]
+                if runtime['run_id'] not in runtime['active_run_ids']:raise ValueError('Current Runtime run is missing')
+            result=await driver.call(p.get('arguments',{}),runtime=runtime)
+        elif method not in {'notifications/initialized','ping'}:raise ValueError('Unsupported MCP method')
+    except ValueError as exc:
+        result={'isError':True,'content':[{'type':'text','text':str(exc)}]}
+    except (RuntimeError,TimeoutError):
+        result={'isError':True,'content':[{'type':'text','text':'Desktop control did not complete. Inspect the cloud desktop before retrying; do not replay an uncertain action.'}]}
+    return {'jsonrpc':'2.0','id':ident,'result':result}
+
+if __name__=='__main__':uvicorn.run(app,host='0.0.0.0',port=8090)
