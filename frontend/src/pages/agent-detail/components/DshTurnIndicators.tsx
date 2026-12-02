@@ -5,7 +5,12 @@ import {
     IconChevronUp,
     IconCopy,
     IconCpu,
+    IconDatabase,
+    IconRefresh,
+    IconShare3,
     IconSparkles,
+    IconThumbDown,
+    IconThumbUp,
     IconTool,
 } from '@tabler/icons-react';
 
@@ -75,21 +80,19 @@ export function DshThinkingIndicator({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '7px',
-                padding: '6px 12px',
-                borderRadius: '10px',
-                background: 'rgba(99, 102, 241, 0.06)',
-                border: '1px solid rgba(99, 102, 241, 0.16)',
-                color: '#4f46e5',
-                fontSize: '13px',
+                padding: '4px 2px',
+                color: '#4f6ef7',
+                fontSize: '13.5px',
                 fontWeight: 500,
                 letterSpacing: '-0.01em',
+                fontVariantNumeric: 'tabular-nums',
             }}
         >
             <IconSparkles
                 size={15}
-                stroke={1.9}
+                stroke={2}
                 style={{
-                    color: '#6366f1',
+                    color: '#4f6ef7',
                     animation: 'pulse 1.5s ease-in-out infinite',
                     flexShrink: 0,
                 }}
@@ -129,18 +132,19 @@ export function DshCompletedHeader({ meta }: DshCompletedHeaderProps) {
                     border: 'none',
                     cursor: 'pointer',
                     color: 'var(--text-tertiary)',
-                    fontSize: '12px',
+                    fontSize: '12.5px',
                     fontWeight: 450,
                     lineHeight: 1.4,
+                    fontVariantNumeric: 'tabular-nums',
                     transition: 'color 0.15s ease',
                 }}
-                title="点击查看 DeepSeek Harness (dsh) 本轮执行轨迹"
+                title="点击展开 DeepSeek Harness (dsh) 本轮执行轨迹"
             >
                 <span>已完成，用时 {durationLabel}</span>
                 {expanded ? (
-                    <IconChevronUp size={13} stroke={1.8} />
+                    <IconChevronUp size={13} stroke={1.7} />
                 ) : (
-                    <IconChevronDown size={13} stroke={1.8} />
+                    <IconChevronDown size={13} stroke={1.7} />
                 )}
             </button>
 
@@ -148,7 +152,7 @@ export function DshCompletedHeader({ meta }: DshCompletedHeaderProps) {
                 <div
                     style={{
                         marginTop: '6px',
-                        padding: '8px 10px',
+                        padding: '8px 11px',
                         borderRadius: '8px',
                         background: 'var(--bg-secondary)',
                         border: '1px solid var(--border-subtle)',
@@ -157,6 +161,7 @@ export function DshCompletedHeader({ meta }: DshCompletedHeaderProps) {
                         display: 'flex',
                         flexDirection: 'column',
                         gap: '6px',
+                        maxWidth: '520px',
                     }}
                 >
                     <div
@@ -174,8 +179,8 @@ export function DshCompletedHeader({ meta }: DshCompletedHeaderProps) {
                                 gap: '4px',
                                 padding: '1px 6px',
                                 borderRadius: '5px',
-                                background: 'rgba(99, 102, 241, 0.1)',
-                                color: '#4f46e5',
+                                background: 'rgba(79, 110, 247, 0.1)',
+                                color: '#4f6ef7',
                                 fontWeight: 600,
                                 fontSize: '11px',
                             }}
@@ -249,6 +254,8 @@ export function DshMessageFooter({
     timeLabel,
 }: DshMessageFooterProps) {
     const [copied, setCopied] = useState(false);
+    const [shared, setShared] = useState(false);
+    const [feedback, setFeedback] = useState<'up' | 'down' | null>(null);
 
     const handleCopy = () => {
         if (!content) return;
@@ -256,6 +263,19 @@ export function DshMessageFooter({
             () => {
                 setCopied(true);
                 window.setTimeout(() => setCopied(false), 1600);
+            },
+            () => {
+                // Ignore clipboard permission errors in non-secure contexts.
+            },
+        );
+    };
+
+    const handleShare = () => {
+        if (!content) return;
+        navigator.clipboard.writeText(content).then(
+            () => {
+                setShared(true);
+                window.setTimeout(() => setShared(false), 1600);
             },
             () => {
                 // Ignore clipboard permission errors in non-secure contexts.
@@ -272,13 +292,26 @@ export function DshMessageFooter({
               )
             : null;
 
+    const iconBtnStyle = (active: boolean, activeColor = '#4f6ef7') => ({
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '3px',
+        borderRadius: '5px',
+        background: 'transparent',
+        border: 'none',
+        cursor: 'pointer',
+        color: active ? activeColor : 'var(--text-tertiary)',
+        transition: 'color 0.15s ease',
+    });
+
     return (
         <div
             style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '10px',
-                marginTop: '4px',
+                gap: '6px',
+                marginTop: '6px',
                 fontSize: '12px',
                 color: 'var(--text-tertiary)',
                 userSelect: 'none',
@@ -288,18 +321,33 @@ export function DshMessageFooter({
                 type="button"
                 onClick={handleCopy}
                 title={copied ? '已复制' : '复制回复'}
-                style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    padding: '2px',
-                    background: 'transparent',
-                    border: 'none',
-                    cursor: 'pointer',
-                    color: copied ? '#16a34a' : 'var(--text-tertiary)',
-                }}
+                style={iconBtnStyle(copied, '#16a34a')}
             >
-                {copied ? <IconCheck size={14} stroke={1.9} /> : <IconCopy size={14} stroke={1.7} />}
+                {copied ? <IconCheck size={14} stroke={1.9} /> : <IconCopy size={14} stroke={1.6} />}
+            </button>
+            <button
+                type="button"
+                onClick={() => setFeedback((prev) => (prev === 'up' ? null : 'up'))}
+                title="有帮助"
+                style={iconBtnStyle(feedback === 'up')}
+            >
+                <IconThumbUp size={14} stroke={1.6} />
+            </button>
+            <button
+                type="button"
+                onClick={() => setFeedback((prev) => (prev === 'down' ? null : 'down'))}
+                title="需改进"
+                style={iconBtnStyle(feedback === 'down', '#ef4444')}
+            >
+                <IconThumbDown size={14} stroke={1.6} />
+            </button>
+            <button
+                type="button"
+                onClick={handleShare}
+                title={shared ? '已复制分享内容' : '分享'}
+                style={iconBtnStyle(shared, '#16a34a')}
+            >
+                {shared ? <IconCheck size={14} stroke={1.9} /> : <IconShare3 size={14} stroke={1.6} />}
             </button>
 
             <span
@@ -307,11 +355,12 @@ export function DshMessageFooter({
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '4px',
+                    marginLeft: '6px',
                     color: 'var(--text-tertiary)',
                     fontVariantNumeric: 'tabular-nums',
                 }}
             >
-                <IconCpu size={13} stroke={1.6} />
+                <IconDatabase size={13} stroke={1.6} />
                 {meta.total_tokens > 0 ? (
                     <span>用量 {formatTokenCount(meta.total_tokens)}</span>
                 ) : (
@@ -323,10 +372,81 @@ export function DshMessageFooter({
             </span>
 
             {timeLabel && (
-                <span style={{ fontVariantNumeric: 'tabular-nums', opacity: 0.85 }}>
+                <span
+                    style={{
+                        marginLeft: '6px',
+                        fontVariantNumeric: 'tabular-nums',
+                        opacity: 0.85,
+                    }}
+                >
                     {timeLabel}
                 </span>
             )}
+        </div>
+    );
+}
+
+interface DshSessionStatusBarProps {
+    metas: DshTurnMeta[];
+}
+
+export function DshSessionStatusBar({ metas }: DshSessionStatusBarProps) {
+    if (metas.length === 0) {
+        return null;
+    }
+
+    const totalTurns = metas.length;
+    const totalSteps = metas.reduce((acc, m) => acc + (m.steps || 1), 0);
+    const totalTokens = metas.reduce((acc, m) => acc + (m.total_tokens || 0), 0);
+    const totalInput = metas.reduce((acc, m) => acc + (m.input_tokens || 0), 0);
+    const totalCache = metas.reduce((acc, m) => acc + (m.cache_read_tokens || 0), 0);
+    const cacheHitPct =
+        totalCache > 0 && totalInput + totalCache > 0
+            ? Math.round((totalCache / (totalInput + totalCache)) * 100)
+            : null;
+
+    return (
+        <div
+            style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '14px',
+                padding: '4px 12px 6px',
+                fontSize: '11.5px',
+                color: 'var(--text-tertiary)',
+                fontVariantNumeric: 'tabular-nums',
+                userSelect: 'none',
+            }}
+        >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                <IconRefresh size={12} stroke={1.6} />
+                <span>
+                    {totalTurns} 轮 {totalSteps} 步
+                </span>
+            </span>
+
+            {totalTokens > 0 && (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                    <IconDatabase size={12} stroke={1.6} />
+                    <span>{formatTokenCount(totalTokens)}</span>
+                </span>
+            )}
+
+            {cacheHitPct !== null && <span>缓存命中 {cacheHitPct}%</span>}
+
+            <span
+                style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    color: '#4f6ef7',
+                    fontWeight: 500,
+                }}
+            >
+                <IconCpu size={12} stroke={1.7} />
+                <span>DSH</span>
+            </span>
         </div>
     );
 }

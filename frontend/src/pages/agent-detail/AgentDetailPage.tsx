@@ -21,6 +21,7 @@ import ModelSwitcher from '../../components/ModelSwitcher';
 import {
     DshCompletedHeader,
     DshMessageFooter,
+    DshSessionStatusBar,
     DshThinkingIndicator,
     type DshTurnMeta,
 } from './components/DshTurnIndicators';
@@ -4317,6 +4318,9 @@ export default function AgentDetailPage() {
                     {resolvedAvatarText}
                 </div>
                 <div className="chat-msg-col">
+                    {msg.role === 'assistant' && !((msg as any)._streaming && !msg.content && !msg.thinking) && (msg as any).dshMeta && (
+                        <DshCompletedHeader meta={(msg as any).dshMeta as DshTurnMeta} />
+                    )}
                     <div className={isLeft ? '' : 'chat-msg-user-line'}>
                         <div className={`chat-msg-bubble${isLeft ? '' : ' chat-msg-bubble--user'}${(msg as any)._streaming && !msg.content && !msg.thinking ? ' chat-msg-bubble--thinking' : ''}`}>
                             {showSenderLabel && <div className="chat-msg-sender">{resolvedSenderLabel}</div>}
@@ -4348,9 +4352,6 @@ export default function AgentDetailPage() {
                                     <DshThinkingIndicator />
                                 ) : (
                                     <>
-                                        {(msg as any).dshMeta && (
-                                            <DshCompletedHeader meta={(msg as any).dshMeta as DshTurnMeta} />
-                                        )}
                                         <MarkdownRenderer content={displayContent} />
                                         {runtimeDiagnostics && (
                                             <div style={{ marginTop: '8px', fontSize: '12px', color: 'var(--text-tertiary)' }}>
@@ -7459,6 +7460,11 @@ export default function AgentDetailPage() {
                                                         </button>
                                                     </div>
                                                 </div>
+                                                <DshSessionStatusBar
+                                                    metas={chatMessages
+                                                        .map((m) => (m as any).dshMeta as DshTurnMeta | undefined)
+                                                        .filter((meta): meta is DshTurnMeta => Boolean(meta))}
+                                                />
                                             </div>
                                         </div>
                                     )}
