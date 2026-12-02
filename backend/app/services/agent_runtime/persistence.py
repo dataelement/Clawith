@@ -19,7 +19,8 @@ from app.models.agent_run_event import AgentRunEvent
 
 _SOURCE_TYPES = frozenset({"chat", "trigger", "task", "a2a", "heartbeat"})
 _RUN_KINDS = frozenset({"foreground", "background", "delegated", "orchestration"})
-_RUNTIME_TYPES = frozenset({"legacy", "langgraph"})
+_DURABLE_RUNTIME_TYPES = frozenset({"langgraph", "dsh"})
+_RUNTIME_TYPES = frozenset({"legacy", *_DURABLE_RUNTIME_TYPES})
 _DELIVERY_STATUSES = frozenset({"not_required", "pending", "delivered", "failed"})
 
 
@@ -138,10 +139,10 @@ def _validate_registration(registration: RunRegistration) -> None:
         max_length=255,
     )
 
-    if registration.runtime_type == "langgraph" and registration.model_id is None:
+    if registration.runtime_type in _DURABLE_RUNTIME_TYPES and registration.model_id is None:
         raise RuntimePersistenceError(
             "invalid_runtime_input",
-            "langgraph runs must pin model_id at creation",
+            "durable runtime runs must pin model_id at creation",
         )
     if registration.run_kind == "orchestration":
         if (

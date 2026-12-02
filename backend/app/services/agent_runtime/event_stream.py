@@ -147,10 +147,10 @@ class DatabaseRuntimeEventStream:
 
     @staticmethod
     def _validate_handle(handle: RunHandle) -> None:
-        if handle.runtime_type != "langgraph" or not handle.thread_id.strip():
+        if handle.runtime_type not in {"langgraph", "dsh"} or not handle.thread_id.strip():
             raise RuntimeEventStreamError(
                 "runtime_identity_mismatch",
-                "event stream handle is not a valid LangGraph Run identity",
+                "event stream handle is not a valid durable Runtime Run identity",
             )
 
     async def _require_run(self, handle: RunHandle) -> AgentRun:
@@ -168,12 +168,12 @@ class DatabaseRuntimeEventStream:
                 "event stream Run does not exist in its tenant",
             )
         if (
-            run.runtime_type != "langgraph"
+            run.runtime_type not in {"langgraph", "dsh"}
             or run.runtime_thread_id != handle.thread_id
         ):
             raise RuntimeEventStreamError(
                 "runtime_identity_mismatch",
-                "event stream handle does not match the stored LangGraph Run identity",
+                "event stream handle does not match the stored durable Runtime Run identity",
             )
         return run
 

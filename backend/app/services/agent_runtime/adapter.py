@@ -17,7 +17,9 @@ from app.services.agent_runtime.contracts import (
     RUNTIME_COMMAND_METADATA_KEY,
     ResumeRunCommand,
     RunHandle,
+    RuntimeType,
     StartRunCommand,
+    is_durable_runtime,
 )
 from app.services.agent_runtime.graph import RuntimeGraphIdentity
 from app.services.agent_runtime.persistence import (
@@ -209,10 +211,10 @@ class RuntimeCommandIntake:
 
     @staticmethod
     def _require_run_identity(run: AgentRun) -> None:
-        if run.runtime_type != "langgraph":
+        if not is_durable_runtime(run.runtime_type):
             raise RuntimeAdapterError(
                 "runtime_type_mismatch",
-                "v2 adapter may only return handles for LangGraph Runs",
+                "v2 adapter may only return handles for durable Runtime Runs",
             )
         if not run.runtime_thread_id or not run.runtime_thread_id.strip():
             raise RuntimeAdapterError(
@@ -233,12 +235,15 @@ class RuntimeCommandIntake:
                 "command_scope_mismatch",
                 "accepted command does not belong to the returned Run",
             )
+        runtime_type: RuntimeType = (
+            "dsh" if run.runtime_type == "dsh" else "langgraph"
+        )
         return RunHandle(
             tenant_id=run.tenant_id,
             run_id=run.id,
             thread_id=run.runtime_thread_id,
             command_id=command.id,
-            runtime_type="langgraph",
+            runtime_type=runtime_type,
             created=created,
         )
 
@@ -250,8 +255,9 @@ class RuntimeCommandIntake:
             decision = self._rollout.decide(
                 agent_id=command.agent_id,
                 source_type=command.source_type,
+                run_kind=command.run_kind,
             )
-            runtime_type = "langgraph"
+            runtime_type = decision.runtime_type
             graph_identity = (
                 self._planning_graph
                 if command.run_kind == "orchestration"
@@ -264,6 +270,7 @@ class RuntimeCommandIntake:
                 agent_id=existing.agent_id,
                 source_type=existing.source_type,
                 existing_runtime_type=existing.runtime_type,
+                run_kind=existing.run_kind,
             )
             runtime_type = existing.runtime_type
             graph_identity = RuntimeGraphIdentity(

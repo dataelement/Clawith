@@ -827,7 +827,7 @@ async def deliver_runtime_message(
             "loaded delivery Run is outside the requested tenant scope",
         )
     if (
-        run.runtime_type != "langgraph"
+        run.runtime_type not in {"langgraph", "dsh"}
         or not run.runtime_thread_id
         or not run.runtime_thread_id.strip()
     ):

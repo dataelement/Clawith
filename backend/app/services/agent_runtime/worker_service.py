@@ -92,12 +92,16 @@ from app.services.agent_runtime.tool_result_store import (
     ToolResultStore,
 )
 from app.services.agent_runtime.trigger_completion import TriggerRuntimeCompletionHandler
+from app.services.agent_runtime.driver_router import RoutingRuntimeDriver
+from app.services.agent_runtime.dsh_driver import DshRuntimeDriver
 from app.services.agent_runtime.verification import (
     CompletionGateRuntimeVerifier,
     RuntimeToolReferenceReader,
     TaskCompletionGate,
     ToolLedgerRuntimeVerifier,
 )
+from app.services.dsh_runtime.checkpoint_store import DshCheckpointStore
+from app.services.dsh_runtime.pool import DshProcessPool
 
 
 logger = logging.getLogger(__name__)
@@ -129,6 +133,9 @@ class RuntimeWorkerComponents:
     planning_graph: AgentRuntimeGraph
     graph_registry: RuntimeGraphRegistry
     driver: LangGraphRuntimeDriver
+    dsh_pool: DshProcessPool
+    dsh_driver: DshRuntimeDriver
+    routing_driver: RoutingRuntimeDriver
     worker: RuntimeCommandWorker
     async_tool_poll_scheduler: AsyncToolPollScheduler
     tool_result_reconciler: ToolResultReconciler
@@ -283,10 +290,29 @@ def build_runtime_worker_components(
         planning_executor=planning_node_executor,
     )
     graph_registry = RuntimeGraphRegistry([graph, planning_graph])
+    snapshot_factory = RuntimeInputSnapshotFactory(context_builder)
     driver = LangGraphRuntimeDriver(
         graph_registry=graph_registry,
-        snapshot_factory=RuntimeInputSnapshotFactory(context_builder),
+        snapshot_factory=snapshot_factory,
         node_executor=node_executor,
+    )
+    dsh_pool = DshProcessPool(
+        max_processes=runtime_settings.AGENT_RUNTIME_DSH_MAX_PROCESSES,
+        idle_ttl_seconds=float(runtime_settings.AGENT_RUNTIME_DSH_IDLE_TTL_SECONDS),
+    )
+    dsh_driver = DshRuntimeDriver(
+        session_factory=session_factory,
+        snapshot_factory=snapshot_factory,
+        process_pool=dsh_pool,
+        checkpoint_store=DshCheckpointStore(session_factory),
+        settings=runtime_settings,
+        answer_stream_enabled=runtime_settings.AGENT_RUNTIME_WEB_STREAMING_ENABLED,
+    )
+    routing_driver = RoutingRuntimeDriver(
+        langgraph_reader=driver,
+        langgraph_executor=driver,
+        dsh_reader=dsh_driver,
+        dsh_executor=dsh_driver,
     )
     session_context_scanner = SessionContextCompactionScanner(
         session_factory=session_factory,
@@ -325,8 +351,8 @@ def build_runtime_worker_components(
     worker = RuntimeCommandWorker(
         session_factory=session_factory,
         lock_engine=lock_engine,
-        checkpoint_reader=driver,
-        command_executor=driver,
+        checkpoint_reader=routing_driver,
+        command_executor=routing_driver,
         pre_command_handler=None,
         post_checkpoint_handler=post_checkpoint_handler,
         rejection_handler=post_checkpoint_handler,
@@ -338,7 +364,7 @@ def build_runtime_worker_components(
     )
     product_reconciler = RuntimeProductReconciler(
         session_factory=session_factory,
-        checkpoint_reader=driver,
+        checkpoint_reader=routing_driver,
         handler=post_checkpoint_handler,
     )
     channel_delivery_worker = ChannelDeliveryWorker(
@@ -352,6 +378,9 @@ def build_runtime_worker_components(
         planning_graph=planning_graph,
         graph_registry=graph_registry,
         driver=driver,
+        dsh_pool=dsh_pool,
+        dsh_driver=dsh_driver,
+        routing_driver=routing_driver,
         worker=worker,
         async_tool_poll_scheduler=async_tool_poll_scheduler,
         tool_result_reconciler=tool_result_reconciler,
@@ -584,13 +613,17 @@ async def runtime_worker_context(
         )
     manager = checkpointer_manager or create_checkpointer(runtime_settings)
     async with manager as checkpointer:
-        yield build_runtime_worker_components(
+        components = build_runtime_worker_components(
             checkpointer=checkpointer,
             session_factory=session_factory,
             lock_engine=lock_engine,
             claimant=claimant,
             settings=runtime_settings,
         )
+        try:
+            yield components
+        finally:
+            await components.dsh_pool.close_all()
 
 
 @asynccontextmanager

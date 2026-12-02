@@ -333,7 +333,7 @@ class A2ARuntimeCompletionHandler:
                 if (
                     source_run is None
                     or source_run.agent_id != target_run.origin_agent_id
-                    or source_run.runtime_type != "langgraph"
+                    or source_run.runtime_type not in {"langgraph", "dsh"}
                 ):
                     raise A2ARuntimeCompletionError(
                         "a2a_source_identity_mismatch",

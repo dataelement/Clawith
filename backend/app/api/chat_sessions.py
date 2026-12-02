@@ -469,7 +469,7 @@ async def get_session_runtime_state(
             AgentRun.origin_user_id == current_user.id,
             AgentRun.source_type == "chat",
             AgentRun.run_kind == "foreground",
-            AgentRun.runtime_type == "langgraph",
+            AgentRun.runtime_type.in_(("langgraph", "dsh")),
             AgentRun.runtime_thread_id == str(session.id),
             AgentRun.scheduling_lane_key == lane_key,
             AgentRun.lane_held.is_(True),
@@ -500,7 +500,7 @@ async def get_session_runtime_state(
         or view.session_id != session.id
         or view.source_type != "chat"
         or view.run_kind != "foreground"
-        or view.runtime_type != "langgraph"
+        or view.runtime_type not in {"langgraph", "dsh"}
         or view.execution_status is None
     ):
         raise HTTPException(status_code=409, detail="runtime_state_scope_mismatch")
@@ -676,7 +676,7 @@ async def reconcile_direct_tool_execution(
             AgentRun.origin_user_id == current_user.id,
             AgentRun.source_type == "chat",
             AgentRun.run_kind == "foreground",
-            AgentRun.runtime_type == "langgraph",
+            AgentRun.runtime_type.in_(("langgraph", "dsh")),
             AgentRun.runtime_thread_id == str(session_id),
             AgentRun.lane_held.is_(True),
         )
