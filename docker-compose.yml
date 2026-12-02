@@ -30,6 +30,7 @@ services:
       retries: 5
 
   backend:
+    image: clawith-backend:${IMAGE_TAG:-local}
     build:
       context: ./backend
       args:
@@ -90,6 +91,51 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+  desktop-automation:
+    image: clawith-desktop-automation:${IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: deploy/desktop-automation/Dockerfile
+      args:
+        BASE_IMAGE: backend-base
+      additional_contexts:
+        backend-base: service:backend
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ${AUTOMATION_ENV_FILE:-./desktop-automation.env}
+    environment:
+      DATABASE_URL: postgresql+asyncpg://clawith:clawith@postgres:5432/clawith
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-me-jwt-secret}
+      AUTOMATION_MCP_URL: http://clawith-desktop-automation:8080/api/automation-mcp
+      AUTOMATION_DRIVER_TOKEN_FILE: /run/automation/driver-token
+      AUTOMATION_SIGNING_KEY_FILE: /run/automation/signing-key
+      AUTOMATION_SANDBOX_TOKEN_FILE: /run/automation/sandbox-token
+      AUTOMATION_EVIDENCE_DIR: /data/desktop-automation
+    volumes:
+      - type: bind
+        source: ${AUTOMATION_SECRETS_DIR:-./secrets/desktop-automation}
+        target: /run/automation
+        read_only: true
+        bind:
+          create_host_path: false
+      - automation-evidence:/data/desktop-automation
+    ports:
+      - "127.0.0.1:${AUTOMATION_PORT:-18128}:8080"
+    cpus: 1.5
+    mem_limit: 1g
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks:
+      default:
+        aliases: [clawith-desktop-automation]
+    depends_on:
+      backend:
+        condition: service_healthy
+
   frontend:
     build: ./frontend
     restart: unless-stopped
@@ -104,11 +150,15 @@ services:
     networks:
       - default
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+      desktop-automation:
+        condition: service_healthy
 
 volumes:
   pgdata:
   redisdata:
+  automation-evidence:
 
 
 networks:

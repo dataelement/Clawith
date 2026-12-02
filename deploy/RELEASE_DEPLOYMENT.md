@@ -10,10 +10,11 @@ owns CI validation, artifact transfer, and production deployment.
    release notes, and opens a `release/vX.Y.Z` pull request.
 3. Merging that pull request creates and pushes the annotated `vX.Y.Z` tag.
 4. Drone receives the tag webhook and runs the complete pipeline:
-   - build the previous and target backend/frontend images;
+   - build the previous/target backend/frontend images and same-commit desktop-automation image;
    - validate fresh-database migrations;
    - validate a fresh application deployment;
    - validate upgrading from the previous stable release;
+   - validate desktop-automation migration isolation, authenticated APIs, proxying and restart persistence;
    - export and transfer the target images;
    - load the images and recreate the production application services;
    - verify the proxied API health endpoint;
@@ -49,7 +50,7 @@ the former `CLAWITH_DEPLOY_*` production environment variables.
 
 The production server must provide:
 
-- Docker with the Compose plugin;
+- Docker with the Compose plugin and Python3 for the deployment configuration preflight;
 - permission for `qinrui` to use Docker;
 - `/home/qinrui/clawith_new/.env`;
 - `/home/qinrui/clawith_new/nginx/default.conf`;
@@ -57,7 +58,21 @@ The production server must provide:
   `CLAWITH_DOCKER_NETWORK` (default: `clawith_network`);
 - existing PostgreSQL, Redis, and MinIO services reachable on that network as
   `postgres`, `redis`, and `minio`;
-- `/data/agent_data` for persistent agent data.
+- `/data/agent_data` for persistent agent data;
+- private `desktop-automation.env` and `secrets/desktop-automation/driver-token`
+  and `signing-key` (override paths via `AUTOMATION_ENV_FILE` / `AUTOMATION_SECRETS_DIR`);
+- optional sandbox/compiler token files when their external providers are configured;
+- the frontend nginx template must proxy `/api/automations` and `/api/automation-mcp/`
+  to `clawith-desktop-automation:8080`.
+
+Configure existing tenant/desktop Tool UUIDs and provider endpoints using
+`deploy/desktop-automation/env.example`. Missing private configuration fails
+before application services are replaced; CI credentials are never used on the
+server. Evidence persists in the Compose `automation-evidence` volume. Preserve
+the project name and private signing key, and back up schema/evidence/key together.
+See `deploy/desktop-automation/README.md` for standalone-to-unified cutover and
+external Windows/Cua/compiler requirements. These providers are not provisioned
+by the application pipeline.
 
 `ss-nodes.json` is optional. If it is absent, Drone creates a safe empty JSON
 array and the application starts without the optional SS/Discord proxy. An
@@ -69,13 +84,18 @@ Drone uploads:
 
 - `clawith-backend-new.tar`;
 - `clawith-frontend-new.tar`;
+- `clawith-desktop-automation-new.tar`;
 - `docker-compose.cd.yml`;
 - `image-tag.txt`.
 
 The remote deployment loads the transferred images and force-recreates only
-`backend-api`, `backend-worker`, and `frontend`. PostgreSQL, Redis, and MinIO
-are not recreated. Deployment succeeds only after the frontend proxy returns an
-API health response whose status is `ok`.
+`backend-api`, `backend-worker`, `desktop-automation`, and `frontend`. PostgreSQL,
+Redis, and MinIO are not recreated. Desktop automation validates configuration
+and applies its own feature migrations at startup, never the main Runtime head.
+Deployment succeeds only after main API health is `ok`, capability health reports
+`ready: true`, and the frontend automation route rejects an unauthenticated probe
+with an authentication status rather than404/502. Real desktop execution remains
+a separate provider/business acceptance check.
 
 Drone sends the release result, tag, build link, and short commit SHA to the
 configured Feishu custom bot. The success message is sent only after the health

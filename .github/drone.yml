@@ -146,6 +146,13 @@ steps:
           -t "clawith-frontend:$NEW_FRONTEND_TAG" \
           -f frontend/Dockerfile ./frontend
 
+        docker build \
+          --label "org.opencontainers.image.version=${DRONE_TAG:-unreleased}" \
+          --label "org.opencontainers.image.revision=$DRONE_COMMIT" \
+          --build-arg "BASE_IMAGE=clawith-backend:$NEW_BACKEND_TAG" \
+          -t "clawith-desktop-automation:$NEW_BACKEND_TAG" \
+          -f deploy/desktop-automation/Dockerfile .
+        test "$(docker image inspect "clawith-desktop-automation:$NEW_BACKEND_TAG" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$DRONE_COMMIT"
         test "$(docker image inspect "clawith-backend:$NEW_BACKEND_TAG" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$DRONE_COMMIT"
         test "$(docker image inspect "clawith-frontend:$NEW_FRONTEND_TAG" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$DRONE_COMMIT"
         echo "镜像构建完成 source=$PREVIOUS_RELEASE_TAG target=$DRONE_COMMIT"
@@ -190,9 +197,19 @@ steps:
       - .github/scripts/ci_upgrade_test.sh
 
   # --------------------------------------------------------
-  # Step 6: CD - 导出镜像并部署到私有服务器
-  # 仅 tag 事件执行，且必须等待前面的 CI 测试全部通过
+  # Step 6: Desktop automation image startup, migration and authenticated HTTP smoke
   # --------------------------------------------------------
+  # Same-commit capability image, independent migrations and real nginx/auth path.
+  - name: desktop-automation-test
+    image: docker:24.0.6
+    privileged: true
+    volumes:
+      - name: docker-socket
+        path: /var/run/docker.sock
+    commands:
+      - sh .github/scripts/ci_desktop_automation_test.sh
+
+  # Step 7: CD export/deploy (tag only, after every required CI test).
   - name: save-images
     image: docker:24.0.6
     privileged: true
@@ -205,9 +222,10 @@ steps:
         COMMIT_SHORT="$(printf '%.8s' "$DRONE_COMMIT")"
         docker save -o clawith-backend-new.tar "clawith-backend:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT"
         docker save -o clawith-frontend-new.tar "clawith-frontend:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT"
+        docker save -o clawith-desktop-automation-new.tar "clawith-desktop-automation:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT"
         printf '%s\n' "ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT" > image-tag.txt
-        chmod 644 clawith-backend-new.tar clawith-frontend-new.tar image-tag.txt
-        ls -lh clawith-backend-new.tar clawith-frontend-new.tar image-tag.txt
+        chmod 644 clawith-backend-new.tar clawith-frontend-new.tar clawith-desktop-automation-new.tar image-tag.txt
+        ls -lh clawith-backend-new.tar clawith-frontend-new.tar clawith-desktop-automation-new.tar image-tag.txt
     when:
       event:
         - tag
@@ -227,7 +245,9 @@ steps:
       source:
         - clawith-backend-new.tar
         - clawith-frontend-new.tar
+        - clawith-desktop-automation-new.tar
         - docker-compose.cd.yml
+        - .github/scripts/desktop_automation_deploy_check.py
         - image-tag.txt
       rm: false
       overwrite: true
@@ -275,15 +295,36 @@ steps:
             echo "未配置 SS 节点，已创建空的 ss-nodes.json"
           fi
         - |
-          IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml \
-            config --quiet
+          # Resolve Compose path overrides from the same .env used by Compose.
+          # config --format json is parsed on the server; never source production secrets.
+          IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml config --quiet
+          IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml config --format json |
+            python3 .github/scripts/desktop_automation_deploy_check.py
         - docker load -i clawith-backend-new.tar
         - docker load -i clawith-frontend-new.tar
+        - docker load -i clawith-desktop-automation-new.tar
+        - IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml run --rm --no-deps desktop-automation --check-config
         # PostgreSQL 和 Redis 不参与重建，避免发布过程影响持久化服务。
         - |
           IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml \
             up -d --no-deps --force-recreate \
-            backend-api backend-worker frontend
+            backend-api backend-worker
+        - |
+          # Require API readiness and the worker image's main Alembic head before feature startup.
+          ATTEMPT=0
+          until IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml exec -T backend-api \
+            curl -fsS --max-time 5 http://127.0.0.1:8000/api/health >/dev/null && \
+            IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml exec -T backend-worker \
+            alembic current --check-heads; do
+            ATTEMPT=$((ATTEMPT + 1))
+            if [ "$ATTEMPT" -ge 24 ]; then
+              IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml logs --tail=200 backend-api backend-worker >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml \
+            up -d --no-deps --force-recreate desktop-automation frontend
         - |
           ATTEMPT=0
           until IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml \
@@ -295,11 +336,24 @@ steps:
               echo "部署后健康检查超时" >&2
               IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml ps >&2
               IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml \
-                logs --tail=200 backend-api backend-worker frontend >&2
+                logs --tail=200 backend-api backend-worker desktop-automation frontend >&2
               exit 1
             fi
             sleep 5
           done
+        - |
+          ATTEMPT=0
+          until IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml exec -T desktop-automation \
+            python -c 'import json,urllib.request; assert json.load(urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=5))["ready"] is True'; do
+            ATTEMPT=$((ATTEMPT + 1))
+            if [ "$ATTEMPT" -ge 24 ]; then
+              IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml logs --tail=200 desktop-automation >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml exec -T desktop-automation \
+            python -c 'import urllib.request,urllib.error; r=urllib.request.Request("http://frontend:3000/api/automations"); exec("try:\n urllib.request.urlopen(r, timeout=5)\nexcept urllib.error.HTTPError as e:\n assert e.code in (401,403), e.code\nelse:\n raise AssertionError(\"Unauthenticated automation route accepted\")")'
         - IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml ps
         - echo "服务重启完成"
     when:

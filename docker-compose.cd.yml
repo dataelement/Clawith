@@ -104,6 +104,44 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  desktop-automation:
+    image: clawith-desktop-automation:${IMAGE_TAG:?IMAGE_TAG is required}
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ${AUTOMATION_ENV_FILE:-./desktop-automation.env}
+    environment:
+      DATABASE_URL: postgresql+asyncpg://clawith:clawith@postgres:5432/clawith
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
+      AUTOMATION_MCP_URL: http://clawith-desktop-automation:8080/api/automation-mcp
+      AUTOMATION_DRIVER_TOKEN_FILE: /run/automation/driver-token
+      AUTOMATION_SIGNING_KEY_FILE: /run/automation/signing-key
+      AUTOMATION_SANDBOX_TOKEN_FILE: /run/automation/sandbox-token
+      AUTOMATION_EVIDENCE_DIR: /data/desktop-automation
+    volumes:
+      - type: bind
+        source: ${AUTOMATION_SECRETS_DIR:-./secrets/desktop-automation}
+        target: /run/automation
+        read_only: true
+        bind:
+          create_host_path: false
+      - automation-evidence:/data/desktop-automation
+    ports:
+      - "127.0.0.1:${AUTOMATION_PORT:-18128}:8080"
+    cpus: 1.5
+    mem_limit: 1g
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks:
+      default:
+        aliases: [clawith-desktop-automation]
+    depends_on:
+      backend-api:
+        condition: service_healthy
+
   frontend:
     image: clawith-frontend:${IMAGE_TAG:?IMAGE_TAG is required}
     restart: unless-stopped
@@ -118,7 +156,13 @@ services:
     networks:
       - default
     depends_on:
-      - backend-api
+      backend-api:
+        condition: service_healthy
+      desktop-automation:
+        condition: service_healthy
+
+volumes:
+  automation-evidence:
 
 networks:
   default:
