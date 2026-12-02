@@ -255,12 +255,19 @@ class DshEngineAdapter:
             harness.start()
             session: DshSessionProtocol | Session
             if request.resume_existing:
-                options = (
-                    {"permission_mode": request.permission_mode}
-                    if request.permission_mode is not None
-                    else None
-                )
-                session = harness.resume_session(request.session_id, options)
+                try:
+                    if request.permission_mode is not None:
+                        session = harness.resume_session(
+                            request.session_id,
+                            options={"permission_mode": request.permission_mode},
+                        )
+                    else:
+                        session = harness.resume_session(request.session_id)
+                except Exception as exc:
+                    if "already open" not in str(exc).lower():
+                        raise
+                    # Session is already warm in this pooled dsh process.
+                    session = harness.start_session(request.session_id)
                 return session.run(request.prompt, on_notification=_handle_notification)
             try:
                 session = harness.start_session(request.session_id)
