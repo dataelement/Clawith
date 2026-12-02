@@ -20,6 +20,7 @@ from app.models.agent import Agent
 from app.models.agent_run import AgentRun
 from app.models.agent_run_command import AgentRunCommand
 from app.models.agent_run_event import AgentRunEvent
+from app.models.dsh_runtime_checkpoint import DshRuntimeCheckpoint
 from app.models.agent_tool_execution import AgentToolExecution
 from app.models.audit import AuditLog, ChatMessage
 from app.models.chat_session import ChatSession
@@ -1045,6 +1046,7 @@ async def get_session_messages(
     messages = list(reversed(message_result.scalars().all()))
 
     runtime_errors: dict[str, dict] = {}
+    dsh_message_meta: dict[str, dict] = {}
     assistant_message_ids = {
         str(message.id) for message in messages if message.role == "assistant"
     }
@@ -1074,6 +1076,71 @@ async def get_session_messages(
             if recovered is not None:
                 message_id, runtime_error = recovered
                 runtime_errors[message_id] = runtime_error
+
+        # Attach DSH turn metadata (duration, token usage, trace) for DSH-executed messages.
+        dsh_delivery_rows = (
+            await db.execute(
+                select(
+                    AgentRunEvent.payload["message_id"].as_string().label("message_id"),
+                    AgentRun.id.label("run_id"),
+                    AgentRun.created_at.label("run_created_at"),
+                    DshRuntimeCheckpoint.dsh_session_id,
+                    DshRuntimeCheckpoint.metadata_json,
+                    DshRuntimeCheckpoint.created_at.label("cp_created_at"),
+                )
+                .join(
+                    AgentRun,
+                    and_(
+                        AgentRun.tenant_id == AgentRunEvent.tenant_id,
+                        AgentRun.id == AgentRunEvent.run_id,
+                    ),
+                )
+                .join(
+                    DshRuntimeCheckpoint,
+                    and_(
+                        DshRuntimeCheckpoint.tenant_id == AgentRun.tenant_id,
+                        DshRuntimeCheckpoint.run_id == AgentRun.id,
+                    ),
+                )
+                .where(
+                    AgentRunEvent.tenant_id == tenant_id,
+                    AgentRunEvent.agent_id == agent_id,
+                    AgentRun.session_id == session_id,
+                    AgentRun.runtime_type == "dsh",
+                    AgentRunEvent.event_type == "delivery_succeeded",
+                    AgentRunEvent.payload["message_id"].as_string().in_(
+                        assistant_message_ids
+                    ),
+                )
+                .order_by(DshRuntimeCheckpoint.created_at.desc())
+            )
+        ).all()
+        for row in dsh_delivery_rows:
+            msg_id = row.message_id
+            if not msg_id or msg_id in dsh_message_meta:
+                continue
+            meta = row.metadata_json if isinstance(row.metadata_json, dict) else {}
+            duration_ms = meta.get("duration_ms")
+            if not isinstance(duration_ms, int) or duration_ms <= 0:
+                if row.cp_created_at and row.run_created_at:
+                    duration_ms = max(
+                        1000,
+                        int((row.cp_created_at - row.run_created_at).total_seconds() * 1000),
+                    )
+                else:
+                    duration_ms = 0
+            dsh_message_meta[msg_id] = {
+                "runtime_engine": "dsh",
+                "duration_ms": duration_ms,
+                "input_tokens": int(meta.get("input_tokens") or 0),
+                "output_tokens": int(meta.get("output_tokens") or 0),
+                "cache_read_tokens": int(meta.get("cache_read_tokens") or 0),
+                "total_tokens": int(meta.get("total_tokens") or 0),
+                "tool_calls": int(meta.get("tool_calls_observed") or 0),
+                "steps": int(meta.get("steps_count") or 1),
+                "dsh_session_id": row.dsh_session_id,
+                "trace": list(meta.get("trace") or [])[:20],
+            }
 
     if session.session_type == "direct" and str(session.user_id) == str(current_user.id):
         read_at = datetime.now(UTC)
@@ -1107,6 +1174,8 @@ async def get_session_messages(
         entry = _base_message_entry(message)
         if runtime_error := runtime_errors.get(str(message.id)):
             entry["runtime_error"] = runtime_error
+        if dsh_meta := dsh_message_meta.get(str(message.id)):
+            entry["dsh_meta"] = dsh_meta
         if message.role == "tool_call":
             try:
                 data = json.loads(message.content)

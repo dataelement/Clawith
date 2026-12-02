@@ -391,6 +391,13 @@ class DshRuntimeDriver:
             metadata={
                 "finish_reason": turn_result.finish_reason,
                 "tool_calls_observed": turn_result.tool_calls_observed,
+                "duration_ms": turn_result.duration_ms,
+                "input_tokens": turn_result.input_tokens,
+                "output_tokens": turn_result.output_tokens,
+                "cache_read_tokens": turn_result.cache_read_tokens,
+                "total_tokens": turn_result.total_tokens,
+                "steps_count": turn_result.steps_count,
+                "trace": list(turn_result.trace),
                 "runtime_engine": "dsh",
             },
         )

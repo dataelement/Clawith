@@ -315,6 +315,29 @@ async def test_engine_adapter_streams_deltas_and_supports_resume() -> None:
     assert harness.resumed_sessions == [("clawith-t1", {"permission_mode": "workspace-write"})]
 
 
+async def test_engine_adapter_auto_resumes_when_persisted_session_already_exists() -> None:
+    adapter = DshEngineAdapter()
+    attempts = 0
+
+    def _session_factory(sid: str) -> _FakeSession:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return _FakeSession(
+                sid, error=RuntimeError(f'session "{sid}" already exists')
+            )
+        return _FakeSession(sid, final_response="100", finish_reason="completed")
+
+    harness = _FakeHarness(session_factory=_session_factory)
+    res = await adapter.run_turn(
+        harness,
+        DshTurnRequest(session_id="clawith-existing", prompt="Add 16", resume_existing=False),
+    )
+    assert res.final_response == "100"
+    assert harness.started_sessions == ["clawith-existing"]
+    assert harness.resumed_sessions == [("clawith-existing", None)]
+
+
 async def test_engine_adapter_normalizes_protocol_and_timeout_errors() -> None:
     adapter = DshEngineAdapter()
 

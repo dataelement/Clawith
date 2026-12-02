@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, cast
@@ -75,6 +76,13 @@ class DshTurnResult:
     finish_reason: str | None
     events: tuple[dict[str, Any], ...] = ()
     tool_calls_observed: int = 0
+    duration_ms: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    total_tokens: int = 0
+    steps_count: int = 0
+    trace: tuple[dict[str, Any], ...] = ()
 
 
 class DshSessionProtocol(Protocol):
@@ -166,6 +174,56 @@ def extract_stream_delta(notification: Notification) -> DshStreamDelta | None:
     return None
 
 
+def _extract_turn_metrics(
+    events: tuple[dict[str, Any], ...],
+) -> tuple[int, int, int, int, int, tuple[dict[str, Any], ...]]:
+    """Extract bounded token usage, step count, and concise trace from dsh events."""
+    input_tokens = 0
+    output_tokens = 0
+    cache_read_tokens = 0
+    steps_count = 0
+    trace: list[dict[str, Any]] = []
+
+    for event in events:
+        event_type = event.get("type")
+        raw_data = event.get("data")
+        data: dict[str, Any] = dict(raw_data) if isinstance(raw_data, dict) else {}
+
+        if event_type == "step/end":
+            steps_count += 1
+        elif event_type == "tool/call":
+            tool_name = str(data.get("name") or data.get("tool") or "tool")
+            if len(trace) < 20:
+                trace.append({"type": "tool_call", "name": tool_name})
+        elif event_type == "assistant/message":
+            usage = data.get("usage")
+            if not isinstance(usage, dict):
+                message = data.get("message")
+                usage = message.get("usage") if isinstance(message, dict) else None
+            if isinstance(usage, dict):
+                in_tok = int(usage.get("input_tokens") or usage.get("inputTokens") or usage.get("prompt_tokens") or 0)
+                out_tok = int(usage.get("output_tokens") or usage.get("outputTokens") or usage.get("completion_tokens") or 0)
+                cache_tok = int(
+                    usage.get("cache_read_input_tokens")
+                    or usage.get("cacheReadInputTokens")
+                    or usage.get("cache_read_tokens")
+                    or 0
+                )
+                input_tokens += in_tok
+                output_tokens += out_tok
+                cache_read_tokens += cache_tok
+
+    total_tokens = input_tokens + output_tokens + cache_read_tokens
+    return (
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        total_tokens,
+        max(steps_count, 1 if events else 0),
+        tuple(trace),
+    )
+
+
 class DshEngineAdapter:
     """Execute dsh turns asynchronously while streaming live notifications."""
 
@@ -178,6 +236,7 @@ class DshEngineAdapter:
     ) -> DshTurnResult:
         """Execute one turn on the provided harness without blocking the event loop."""
         loop = asyncio.get_running_loop()
+        started_at = time.monotonic()
         pending_tasks: list[concurrent.futures.Future[None]] = []
         tool_call_count = 0
 
@@ -202,9 +261,17 @@ class DshEngineAdapter:
                     else None
                 )
                 session = harness.resume_session(request.session_id, options)
-            else:
+                return session.run(request.prompt, on_notification=_handle_notification)
+            try:
                 session = harness.start_session(request.session_id)
-            return session.run(request.prompt, on_notification=_handle_notification)
+                return session.run(request.prompt, on_notification=_handle_notification)
+            except Exception as exc:
+                if "already exists" not in str(exc).lower():
+                    raise
+                # After a worker restart, a prior turn's persisted dsh session
+                # already exists on disk; resume it to preserve continuity.
+                session = harness.resume_session(request.session_id)
+                return session.run(request.prompt, on_notification=_handle_notification)
 
         try:
             result = await asyncio.to_thread(_run_sync)
@@ -244,10 +311,26 @@ class DshEngineAdapter:
         raw_events = tuple(
             dict(event) for event in (result.events or []) if isinstance(event, dict)
         )
+        duration_ms = max(0, int((time.monotonic() - started_at) * 1000))
+        (
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            total_tokens,
+            steps_count,
+            trace,
+        ) = _extract_turn_metrics(raw_events)
         return DshTurnResult(
             session_id=result.session_id,
             final_response=result.final_response or "",
             finish_reason=result.finish_reason,
             events=raw_events,
             tool_calls_observed=tool_call_count,
+            duration_ms=duration_ms,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cache_read_tokens=cache_read_tokens,
+            total_tokens=total_tokens,
+            steps_count=steps_count,
+            trace=trace,
         )
