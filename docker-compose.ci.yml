@@ -1,7 +1,7 @@
 # ============================================================
 # CI 专用 Docker Compose
 # 用于 Drone CI 的本地部署测试和升级测试
-# 使用预构建镜像，不构建、不挂载持久化卷
+# Prebuilt images; opt-in automation evidence uses a project-owned disposable volume.
 # ============================================================
 
 services:
@@ -57,6 +57,48 @@ services:
       redis:
         condition: service_healthy
 
+  # Opt-in: existing fresh/source-upgrade paths retain their original topology.
+  desktop-automation:
+    profiles: ["desktop-automation"]
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    image: clawith-desktop-automation:${IMAGE_TAG:-new}
+    environment:
+      DATABASE_URL: postgresql+asyncpg://clawith:clawith@postgres:5432/clawith
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: ci-test-secret
+      JWT_SECRET_KEY: ci-test-jwt-secret
+      AUTOMATION_TENANT_ID: "11111111-1111-4111-8111-111111111111"
+      AUTOMATION_DRIVER_TOOL_ID: "22222222-2222-4222-8222-222222222222"
+      AUTOMATION_DRIVER_URL: http://127.0.0.1:9
+      AUTOMATION_MCP_URL: http://clawith-desktop-automation:8080/mcp
+      AUTOMATION_DRIVER_TOKEN_FILE: /tmp/automation-ci/driver-token
+      AUTOMATION_SIGNING_KEY_FILE: /tmp/automation-ci/signing-key
+      AUTOMATION_EVIDENCE_DIR: /data/desktop-automation
+    # Docker socket jobs create sibling containers: never bind the Drone workspace.
+    # Only fixture creation is overridden; migration/server use the shipped entrypoint.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        mkdir -p /tmp/automation-ci
+        printf '%s\n' ci-disposable-driver-token > /tmp/automation-ci/driver-token
+        printf '%s\n' ci-disposable-signing-key > /tmp/automation-ci/signing-key
+        exec /bin/sh /app/desktop-automation-entrypoint.sh "$$@"
+      - automation-ci
+    volumes:
+      - automation-evidence:/data/desktop-automation
+    networks:
+      default:
+        aliases: [clawith-desktop-automation]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   frontend:
     image: clawith-frontend:${IMAGE_TAG:-new}
     ports:
@@ -68,6 +110,9 @@ services:
       - default
     depends_on:
       - backend
+
+volumes:
+  automation-evidence:
 
 networks:
   default:

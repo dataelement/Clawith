@@ -1,0 +1,16 @@
+# Only transfer the feature overlay; private env files and keys stay outside context.
+**
+!backend/
+!backend/app/
+!backend/app/services/
+!backend/app/services/desktop_automation/
+!backend/app/services/desktop_automation/**
+!backend/app/core/
+!backend/app/core/agent_management_scope.py
+!backend/app/api/
+!backend/app/api/desktop_automation.py
+!deploy/
+!deploy/desktop-automation/
+!deploy/desktop-automation/entrypoint.sh
+**/__pycache__/
+**/*.pyc

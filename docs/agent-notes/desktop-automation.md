@@ -17,6 +17,37 @@ Publication requires an explicit result assertion and a successful trial for the
 Validation commands and deployment evidence are in the task handoff and backend test file. The development deployment overlays the older running frontend baseline to avoid replacing unrelated UI behavior, while the review branch targets upstream a1740a7. Nginx uses a graceful reload and retains old hashed assets; the existing backend container is not restarted.
 
 
+## Unified Compose and CI/CD ownership
+
+The root source Compose and `docker-compose.cd.yml` own the application topology,
+including the single-worker `desktop-automation` service. Drone builds its overlay
+from the exact target backend image, labels it with the same commit, and exports,
+uploads, loads and updates it with backend/frontend on tag releases. The configured
+release pipeline is `.github/drone.yml`; the separate root `.drone.yml` remains
+lint/unit-only. PR validation never enters tag-only remote deployment steps.
+
+The feature image entrypoint first validates explicit private configuration, then
+applies only the feature Alembic stream, then execs one Uvicorn worker. Missing
+configuration and failed migrations stop startup; this process never bootstraps
+the main Runtime. Shared database/auth values come from application Compose;
+provider/tenant settings live in the private feature env file. Tokens and signing
+keys are read-only mounts, with no Docker/libvirt socket or guest credentials.
+Evidence lives in a persistent project-owned volume; preserve project identity,
+feature schema, signing key and evidence together across updates. An existing
+standalone deployment requires an explicit drained, single-instance cutover.
+
+CI uses disposable credentials, real PostgreSQL, the production feature image
+and frontend proxy. It verifies missing/invalid configuration rejection before
+feature migration, feature heads/idempotence without changing public/checkpoint
+version streams, authenticated CRUD/denial and revision conflict behavior, and
+recreation persistence. Provider URLs are deliberately unreachable, so this
+checks deployment wiring and persistence without claiming Windows/Cua/compiler
+or business-task execution. Those external providers retain separate deployment
+and real-input acceptance. Production preflight fails before replacement when
+private configuration or frontend routing is missing. Post-update main API health,
+feature health and frontend automation authentication routing must all pass.
+See `deploy/desktop-automation/README.md` and `deploy/RELEASE_DEPLOYMENT.md`.
+
 ## Agent-authored Python and management Tool
 
 The same workflow library now owns `clawith.python.v1` source alongside recorded

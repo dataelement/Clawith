@@ -11,6 +11,8 @@ build/
 __pycache__/
 *.pyc
 .env
+desktop-automation.env
+/secrets/desktop-automation/
 .venv/
 .vscode/
 .claude/
