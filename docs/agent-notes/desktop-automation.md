@@ -21,8 +21,12 @@ Validation commands and deployment evidence are in the task handoff and backend 
 
 The root source Compose and `docker-compose.cd.yml` own the application topology,
 including the single-worker `desktop-automation` service. Drone builds its overlay
-from the exact target backend image, labels it with the same commit, and exports,
-uploads, loads and updates it with backend/frontend on tag releases. The configured
+from the exact target backend image and labels it with the same commit. One
+combined Docker archive deduplicates inherited backend layers; its three image
+tags are verified on PR and tag CI. Tag releases transfer/load this bundle before
+updating application services. Upload preparation verifies the canonical release
+directory, reports disk/inode usage and removes only the pipeline's exact four
+disposable archive paths; it never prunes Docker objects or business data. The configured
 release pipeline is `.github/drone.yml`; the separate root `.drone.yml` remains
 lint/unit-only. PR validation never enters tag-only remote deployment steps.
 

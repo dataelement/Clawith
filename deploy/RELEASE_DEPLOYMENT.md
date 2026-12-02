@@ -82,11 +82,16 @@ existing real configuration is preserved.
 
 Drone uploads:
 
-- `clawith-backend-new.tar`;
-- `clawith-frontend-new.tar`;
-- `clawith-desktop-automation-new.tar`;
+- `clawith-images-new.tar` containing all three same-commit images;
 - `docker-compose.cd.yml`;
 - `image-tag.txt`.
+
+A single `docker save` archive shares inherited backend layers instead of storing
+them twice. Archive manifest checks run on PR and tag CI before transfer. Before
+tag uploads, Drone verifies the canonical release directory, reports disk/inode
+usage, and removes only the four exact disposable archive paths used by this
+pipeline (legacy separate-image archives and the new combined archive). It never
+prunes Docker images or volumes, or removes configuration/business data.
 
 The remote deployment loads the transferred images and force-recreates only
 `backend-api`, `backend-worker`, `desktop-automation`, and `frontend`. PostgreSQL,

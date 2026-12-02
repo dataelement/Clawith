@@ -220,12 +220,41 @@ steps:
       - |
         set -eu
         COMMIT_SHORT="$(printf '%.8s' "$DRONE_COMMIT")"
-        docker save -o clawith-backend-new.tar "clawith-backend:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT"
-        docker save -o clawith-frontend-new.tar "clawith-frontend:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT"
-        docker save -o clawith-desktop-automation-new.tar "clawith-desktop-automation:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT"
+        # One save deduplicates the backend layers inherited by desktop automation.
+        docker save -o clawith-images-new.tar \
+          "clawith-backend:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT" \
+          "clawith-frontend:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT" \
+          "clawith-desktop-automation:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT"
+        tar -xOf clawith-images-new.tar manifest.json | docker run --rm -i \
+          --entrypoint python "clawith-backend:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT" \
+          -c 'import json,sys; tags=[tag for image in json.load(sys.stdin) for tag in image["RepoTags"]]; assert set(tags)==set(sys.argv[1:]), tags' \
+          "clawith-backend:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT" \
+          "clawith-frontend:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT" \
+          "clawith-desktop-automation:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT"
         printf '%s\n' "ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT" > image-tag.txt
-        chmod 644 clawith-backend-new.tar clawith-frontend-new.tar clawith-desktop-automation-new.tar image-tag.txt
-        ls -lh clawith-backend-new.tar clawith-frontend-new.tar clawith-desktop-automation-new.tar image-tag.txt
+        chmod 644 clawith-images-new.tar image-tag.txt
+        ls -lh clawith-images-new.tar image-tag.txt
+
+  - name: prepare-release-upload
+    image: appleboy/drone-ssh
+    pull: if-not-exists
+    settings:
+      host:
+        from_secret: PRIVATE_SERVER_IP
+      username: qinrui
+      password:
+        from_secret: sshpwd
+      port: 10022
+      command_timeout: 2m
+      script:
+        - set -eu
+        - cd /home/qinrui/clawith_new
+        - test "$(pwd -P)" = /home/qinrui/clawith_new
+        - df -h .
+        - df -i .
+        # Remove only disposable archives from this pipeline, never Docker images/data/config.
+        - rm -f /home/qinrui/clawith_new/clawith-backend-new.tar /home/qinrui/clawith_new/clawith-frontend-new.tar /home/qinrui/clawith_new/clawith-desktop-automation-new.tar /home/qinrui/clawith_new/clawith-images-new.tar
+        - df -h .
     when:
       event:
         - tag
@@ -243,9 +272,7 @@ steps:
       command_timeout: 15m
       target: /home/qinrui/clawith_new
       source:
-        - clawith-backend-new.tar
-        - clawith-frontend-new.tar
-        - clawith-desktop-automation-new.tar
+        - clawith-images-new.tar
         - docker-compose.cd.yml
         - .github/scripts/desktop_automation_deploy_check.py
         - image-tag.txt
@@ -300,9 +327,7 @@ steps:
           IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml config --quiet
           IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml config --format json |
             python3 .github/scripts/desktop_automation_deploy_check.py
-        - docker load -i clawith-backend-new.tar
-        - docker load -i clawith-frontend-new.tar
-        - docker load -i clawith-desktop-automation-new.tar
+        - docker load -i clawith-images-new.tar
         - IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml run --rm --no-deps desktop-automation --check-config
         # PostgreSQL 和 Redis 不参与重建，避免发布过程影响持久化服务。
         - |
