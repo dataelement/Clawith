@@ -94,12 +94,18 @@ feature_heads
 ID="$(compose ps -q desktop-automation)"
 [ "$(docker inspect "$ID" --format '{{.Image}}')" = "$(docker image inspect "clawith-desktop-automation:$IMAGE_TAG" --format '{{.Id}}')" ]
 [ "$(docker image inspect "clawith-desktop-automation:$IMAGE_TAG" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$DRONE_COMMIT" ]
-PROCESSES="$(docker top "$ID" -eo args)"
-[ "$(printf '%s\n' "$PROCESSES" | grep -c '[u]vicorn app.services.desktop_automation.application:app')" = 1 ]
-if printf '%s\n' "$PROCESSES" | grep -q '[u]vicorn app.main:app'; then
-  echo "Automation image started the main backend process" >&2
-  exit 1
-fi
+compose exec -T desktop-automation python - <<'PY'
+from pathlib import Path
+# Read the container PID namespace directly; legacy host ps lacks docker top fields.
+commands = []
+for path in Path("/proc").glob("[0-9]*/cmdline"):
+    try:
+        commands.append(path.read_bytes().replace(b"\0", b" ").decode())
+    except FileNotFoundError:
+        pass  # A process may exit while enumerating /proc.
+assert sum("uvicorn app.services.desktop_automation.application:app" in cmd for cmd in commands) == 1, commands
+assert not any("uvicorn app.main:app" in cmd for cmd in commands), commands
+PY
 # No host port allocation: request frontend by its build-scoped container name.
 compose run -d --no-deps --name "$FRONTEND_CONTAINER" frontend >/dev/null
 ATTEMPT=0
