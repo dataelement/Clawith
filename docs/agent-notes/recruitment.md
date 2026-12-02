@@ -190,9 +190,19 @@ existing dossiers.
 `services/recruitment_interviews.py` creates a real native direct session and
 uses `enqueue_chat_runtime` to persist the user input and durable Run command.
 It uses `source_type=chat`; no alternative execution engine or state machine is
-introduced. Native quota checks apply, and accepted interview/HR inputs count
-against ordinary users' conversation allowance. Each interview records a
-client request UUID, candidate ID, resume fingerprint, task input, Run and
+introduced. Native quota limits apply, and accepted interview/HR inputs count
+against ordinary users' conversation allowance. Recruitment reserves allowance
+through `consume_conversation_quota` in the same transaction as the dossier and
+Run input. The User DAO reloads the tenant-scoped quota owner under a row lock;
+period initialization, elapsed-period reset, limit enforcement and increment
+are serialized. Failed requests roll back both input and reservation. Locks are
+acquired dossier first, then user, including HR completion (bounded at 180 seconds);
+concurrent recruitment inputs for one user wait for that transaction. Other chat
+ingresses retain their existing quota paths. Start and resume reject a candidate
+whose expiry timestamp has passed even when `is_expired` has not been projected.
+An authorized duplicate start UUID returns before quota/expiry checks, preserving
+its original Run without another charge even after allowance is exhausted. Each
+interview records a client request UUID, candidate ID, resume fingerprint, task input, Run and
 session IDs. Retrying a start UUID returns the original interview. A dossier
 permits only one nonterminal interview at a time, including waits. Reassembly
 and hiring reject active interviews; cancellation only submits a native cancel
@@ -279,6 +289,18 @@ themes, reduced motion and stacked narrow-screen layouts.
   actual interview messages and an enabled composer. High local host/DB load still
   caused visible delays; these observations do not establish production latency.
 
+Review-fix verification (2026-12-01): with disposable PostgreSQL URLs configured,
+`python -m pytest tests/test_recruitment.py tests/test_recruitment_quota.py
+tests/test_recruitment_logical_refs_migration.py tests/test_hr_authoring_boundaries.py
+tests/test_employee_studio.py -q` passes all 80 cases. The new quota tests exercise
+real transactions, independent observers, concurrent last-slot consumption and
+actual HR/interview service boundaries; model/Runtime dispatch is mocked.
+Migration tests exercise deployed-F068 and fresh-metadata upgrade/rollback paths.
+Focused Ruff passes for changed/new files; `quota_guard.py` passes with its
+pre-existing E712 comparison excluded. `alembic heads` has one head and
+`bash scripts/arch-guard.sh` passes with legacy warnings. Pyright was unavailable
+in the local test environment; no new type-check or live desktop claim is made.
+
 The five new Backend modules pass focused Pyright. Including the existing
 `app/api/agents.py` also reports three unchanged baseline errors: its unread
 counter helper accepts `list` while the caller supplies `Sequence`, and its
@@ -305,6 +327,12 @@ never both; each source retains its own authorization and atomic binding.
 Both historical F066 revisions remain unchanged. The explicit
 `f067_merge_recruitment_studio` merge revision joins their migration histories;
 existing blueprint databases gain recruitment without dropping saved drafts.
+`f069_recruitment_logical_refs` removes the six physical foreign keys from the
+blueprint and recruitment tables without rewriting historical migrations or
+changing UUID columns, indexes, uniqueness or records. ORM metadata also uses
+logical references. Upgrade supports already-deployed F068 databases; downgrade
+restores historical constraints as NOT VALID so previously retained references
+to deleted records do not require data deletion during rollback.
 Desktop automation keeps its separate schema/version table, Run-owned Tool
 leases, cloud desktops, login synchronization and frontend monitor unchanged.
 

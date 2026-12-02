@@ -36,7 +36,7 @@ from app.schemas.recruitment_sop import BusinessSop, SopRecord, SopReply
 from app.services.llm.client import LLMError, LLMMessage
 from app.services.llm.model_resolution import load_active_model
 from app.services.llm.single_step import complete_llm_once
-from app.services.quota_guard import QuotaExceeded, check_conversation_quota
+from app.services.quota_guard import QuotaExceeded, consume_conversation_quota
 
 WELCOME = "你好，我是你的招聘 HR。你想找一位什么样的数字员工？告诉我希望他帮你完成的工作，我来梳理岗位、匹配能力，再安排面试。"
 SOP_WELCOME = "你好，我是招聘 HR。说说你想交给员工的工作，或者讲一笔脱敏的典型业务。我会整理成 SOP，让你确认后再生成简历。"
@@ -192,12 +192,12 @@ async def _complete_hr_reply(
 
 
 async def talk(db: AsyncSession, user: User, dossier_id: uuid.UUID, data: Talk):
+    row = await get_dossier(db, user, dossier_id, lock=True)
+    require_revision(row, data.revision)
     try:
-        await check_conversation_quota(user.id)
+        await consume_conversation_quota(db, user)
     except QuotaExceeded as exc:
         raise HTTPException(403, exc.message) from exc
-    row = await get_dossier(db, user, dossier_id)
-    require_revision(row, data.revision)
     if len(row.messages) >= 41:
         raise HTTPException(400, "本次招聘对话已达 20 轮，请另开一次招聘")
     model = await resolve_hr_model(db, user, data.model_id)
@@ -285,8 +285,6 @@ async def talk(db: AsyncSession, user: User, dossier_id: uuid.UUID, data: Talk):
                  "messages": [{"role": m.role, "content": m.content} for m in messages],
                  "answer": answer.model_dump(mode="json")},
     ))
-    if user.role not in ("platform_admin", "org_admin"):
-        user.quota_messages_used += 1
     row.revision += 1
     await db.flush()
     await db.refresh(row)

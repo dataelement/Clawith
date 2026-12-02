@@ -1,6 +1,8 @@
+import uuid
 from typing import Any, Sequence
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.dao.base import BaseDAO, identity_membership_query
@@ -13,6 +15,16 @@ class UserDAO(BaseDAO[User]):
 
     def __init__(self) -> None:
         super().__init__(User)
+
+    async def lock_conversation_quota(
+        self, db: AsyncSession, user_id: uuid.UUID, tenant_id: uuid.UUID | None,
+    ) -> User | None:
+        """Reload the quota owner under a lock held by the caller transaction."""
+        result = await db.execute(
+            select(User).where(User.id == user_id, User.tenant_id == tenant_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
 
     async def get_by_identity_and_tenant(self, identity_id: Any, tenant_id: Any | None) -> User | None:
         """Find a user in a specific tenant (or tenant-less) by identity ID."""

@@ -6,10 +6,13 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.agent import Agent
 from app.models.agent_tool_execution import AgentToolExecution
 from app.models.audit import ChatMessage
 from app.models.chat_session import ChatSession
+from app.models.user import User
 from app.schemas.recruitment import ContinueInterview, Resume, Review, StartInterview
 from app.services import recruitment as hr
 from app.services.agent_runtime.adapter import RuntimeAdapterError, RuntimeCommandIntake
@@ -19,7 +22,7 @@ from app.services.agent_runtime.run_state_reader import RunStateReadError, open_
 from app.services.chat_session_service import create_direct_session
 from app.services.llm.model_resolution import resolve_active_agent_model
 from app.services.participant_identity import get_or_create_user_participant
-from app.services.quota_guard import AgentExpired, QuotaExceeded, check_agent_expired, check_conversation_quota
+from app.services.quota_guard import QuotaExceeded, consume_conversation_quota
 
 TERMINAL = {"completed", "failed", "cancelled"}
 
@@ -38,12 +41,12 @@ def _delivery_summary(raw: str | None) -> str:
     return ""
 
 
-async def check_quota(user, agent_id=None):
+async def check_quota(db: AsyncSession, user: User, agent: Agent) -> None:
+    if agent.is_expired or (agent.expires_at is not None and datetime.now(UTC) >= agent.expires_at):
+        raise HTTPException(403, f"Agent '{agent.name}' has expired and is no longer available.")
     try:
-        await check_conversation_quota(user.id)
-        if agent_id:
-            await check_agent_expired(agent_id)
-    except (QuotaExceeded, AgentExpired) as exc:
+        await consume_conversation_quota(db, user)
+    except QuotaExceeded as exc:
         raise HTTPException(403, exc.message) from exc
 
 
@@ -69,7 +72,6 @@ async def require_no_active_interviews(db, row):
 
 
 async def start(db, user, dossier_id, data: StartInterview):
-    await check_quota(user)
     row = await hr.get_dossier(db, user, dossier_id, lock=True)
     # A retried client request returns its existing Run, even after revision advanced.
     if any(i["id"] == str(data.request_id) for i in row.interviews):
@@ -78,6 +80,7 @@ async def start(db, user, dossier_id, data: StartInterview):
     if len(row.interviews) >= 30:
         raise HTTPException(400, "本次招聘已达 30 场面试，请另开一次招聘")
     agent = await hr.require_candidate(db, user, row)
+    await check_quota(db, user, agent)
     if agent.status == "creating":
         raise HTTPException(409, "候选员工正在准备工作环境，请稍后重试")
     if row.resume is None or row.candidate_hash != hr.resume_hash(Resume.model_validate(row.resume)):
@@ -107,8 +110,6 @@ async def start(db, user, dossier_id, data: StartInterview):
         "decision": None, "feedback": "", "created_at": datetime.now(UTC).isoformat(),
     }]
     row.revision += 1
-    if user.role not in ("platform_admin", "org_admin"):
-        user.quota_messages_used += 1
     await db.flush()
     await db.refresh(row)
     return row
@@ -167,11 +168,11 @@ async def review(db, user, dossier_id, interview_id, data: Review):
 
 
 async def continue_interview(db, user, dossier_id, interview_id, data: ContinueInterview):
-    await check_quota(user)
     row = await hr.get_dossier(db, user, dossier_id, lock=True)
     hr.require_revision(row, data.revision)
     item = find_interview(row, interview_id)
     agent = await hr.require_candidate(db, user, row)
+    await check_quota(db, user, agent)
     if item["candidate_id"] != str(agent.id):
         raise HTTPException(409, "只能继续当前候选员工的面试")
     view = await read_state(db, row, item)
@@ -193,8 +194,6 @@ async def continue_interview(db, user, dossier_id, interview_id, data: ContinueI
     if intake is None:
         raise HTTPException(503, "真实执行引擎未启用")
     row.revision += 1
-    if user.role not in ("platform_admin", "org_admin"):
-        user.quota_messages_used += 1
     await db.flush()
     await db.refresh(row)
     return row
