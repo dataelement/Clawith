@@ -115,6 +115,8 @@ until compose exec -T backend curl -fsS "http://$FRONTEND_CONTAINER:3000/" >/dev
   sleep 2
 done
 compose exec -T backend python - create "$FRONTEND_CONTAINER" "$DRONE_BUILD_NUMBER" < .github/scripts/ci_desktop_automation_http.py
+# The release acceptance uses target DB records and an in-memory short-lived token.
+compose exec -T desktop-automation python - --verify-http --frontend-url "http://$FRONTEND_CONTAINER:3000" < .github/scripts/release_identity_check.py
 compose exec -T desktop-automation python -c 'from pathlib import Path; Path("/data/desktop-automation/ci-persistence").write_text("evidence survives recreation")'
 # Re-running only feature migrations must not change either other version stream.
 compose exec -T desktop-automation python -m app.services.desktop_automation.migrate
@@ -133,4 +135,5 @@ until [ "$(compose exec -T backend curl -s -o /dev/null -w '%{http_code}' -H 'Au
   sleep 2
 done
 compose exec -T backend python - persist "$FRONTEND_CONTAINER" "$DRONE_BUILD_NUMBER" < .github/scripts/ci_desktop_automation_http.py
+compose exec -T desktop-automation python - --verify-http --frontend-url "http://$FRONTEND_CONTAINER:3000" < .github/scripts/release_identity_check.py
 echo "Desktop automation startup, isolated migrations, HTTP proxy/auth and recreation persistence passed"
