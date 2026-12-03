@@ -33,8 +33,12 @@ def verify_http(user, tenant_id, frontend_url="http://frontend:3000", *, opener=
     from app.core.security import create_access_token
     token = create_access_token(str(user["id"]), user["role"],
                                 expires_delta=timedelta(minutes=1), tenant_id=str(tenant_id))
-    for base in ("http://127.0.0.1:8080", frontend_url):
-        req = urllib.request.Request(base + "/api/automations", headers={"Authorization": "Bearer " + token})
+    paths = ["/api/automations"]
+    if os.getenv("AUTOMATION_SANDBOX_URL"):
+        # Inventory is read-only: no VM allocation or desktop input.
+        paths.append("/api/automations/desktops")
+    for base, path in ((base, path) for base in ("http://127.0.0.1:8080", frontend_url) for path in paths):
+        req = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + token})
         try:
             with opener(req, timeout=10) as response:
                 body = response.read(1024 * 1024 + 1)
@@ -47,7 +51,23 @@ def verify_http(user, tenant_id, frontend_url="http://frontend:3000", *, opener=
             if isinstance(exc, ValueError):
                 raise
             raise ValueError("Authenticated automation listing is unreachable") from None
-    print("Configured tenant authenticated service/proxy access passed")
+    compiler_url = os.getenv("AUTOMATION_COMPILER_URL")
+    if compiler_url:
+        try:
+            # Compiler GET reports readiness without compiling or running code.
+            with opener(urllib.request.Request(compiler_url), timeout=10) as response:
+                body = response.read(65537)
+                if response.status != 200 or len(body) > 65536:
+                    raise ValueError("Configured compiler health response is invalid")
+                health = json.loads(body)
+                if not isinstance(health, dict) or health.get("ready") is not True or not health.get("compiler_fingerprint"):
+                    raise ValueError("Configured compiler is not ready")
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise ValueError("Configured compiler health rejected: HTTP " + str(exc.code)) from None
+        except (OSError, ValueError):
+            raise ValueError("Configured compiler health is unavailable or invalid") from None
+    print("Configured tenant authenticated service/proxy and provider checks passed")
 
 
 async def run(tenant_id, tool_id, http, frontend_url):
@@ -78,7 +98,7 @@ def main():
     args = parser.parse_args()
     try:
         tenant_id, tool_id = uuid.UUID(args.tenant_id or ""), uuid.UUID(args.driver_tool_id or "")
-        asyncio.run(asyncio.wait_for(run(tenant_id, tool_id, args.verify_http, args.frontend_url), timeout=35))
+        asyncio.run(asyncio.wait_for(run(tenant_id, tool_id, args.verify_http, args.frontend_url), timeout=65))
     except ValueError as exc:
         print("Release identity check failed: " + str(exc), file=sys.stderr)
         return 1

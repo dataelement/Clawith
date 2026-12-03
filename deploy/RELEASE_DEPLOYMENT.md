@@ -126,8 +126,14 @@ one-minute token in memory and requires HTTP200 workflow listings through both
 the service and frontend. Tokens and workflow contents are never logged. Missing
 tenants/Tools and logged-in403 responses cannot be reported as deployment success.
 The readiness loops allow up to five minutes each with diagnostic logs on failure.
-Real Windows/Cua/compiler execution remains a separate provider/business
-acceptance check; API/listing success does not prove provider reachability.
+When a managed Windows gateway is configured, authenticated desktop inventory
+GETs must also succeed through both service and frontend. A configured compiler
+must return its ready/fingerprint GET response. These checks do not allocate VMs,
+compile scripts, reserve desktops or submit input. Real Windows execution and
+business outcomes remain separate acceptance. Provider URLs must be routable
+from the capability container: do not copy another host's Docker-only bridge
+address. Use an authenticated private/VPN endpoint with source restrictions;
+never publish a guest desktop or compiler endpoint to the public Internet.
 
 Drone sends the release result, tag, build link, and short commit SHA to the
 configured Feishu custom bot. The success message is sent only after the health

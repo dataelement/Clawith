@@ -57,6 +57,11 @@ Post-update main API health, feature health and frontend automation authenticati
 routing must all pass. Acceptance also reads workflow lists under a real active
 user from the configured tenant using an in-memory one-minute token. This prevents
 healthy-process/anonymous401 checks from hiding logged-in403 tenant rejection.
+If the Windows provider is configured, the same probe must read tenant-scoped
+desktop inventory through service/proxy; configured compilers must pass their GET
+readiness/fingerprint contract. No desktop action or compilation is submitted.
+Provider endpoints must be reachable from the deployed container over private
+networking; another host's Docker bridge address is not a portable endpoint.
 
 The pipeline serializes runs because remote artifacts/services are shared. A
 read-only capacity gate sums SCP temporary storage, extraction and Docker-load
