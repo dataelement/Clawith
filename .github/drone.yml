@@ -14,6 +14,10 @@ kind: pipeline
 type: docker
 name: build-and-test
 
+# Remote artifacts and application services are shared across release tags.
+concurrency:
+  limit: 1
+
 workspace:
   path: /drone/src
 
@@ -69,6 +73,61 @@ steps:
   # --------------------------------------------------------
   # Step 2: 构建新旧版本 Docker 镜像
   # --------------------------------------------------------
+  # Candidate configuration is small; reject missing inputs before builds or GB uploads.
+  - name: release-helper-tests
+    image: python:3.12-slim
+    commands:
+      - python -m unittest discover -s .github/scripts -p 'test_release_*.py' -v
+
+  - name: upload-release-preflight
+    image: appleboy/drone-scp
+    pull: if-not-exists
+    settings:
+      host:
+        from_secret: PRIVATE_SERVER_IP
+      username: qinrui
+      password:
+        from_secret: sshpwd
+      port: 10022
+      command_timeout: 2m
+      target: /home/qinrui/clawith_new/.release-preflight
+      source:
+        - docker-compose.cd.yml
+        - .github/scripts/desktop_automation_deploy_check.py
+        - .github/scripts/release_preflight.py
+        - .github/scripts/release_identity_check.py
+      overwrite: true
+    when:
+      event: [tag]
+
+  - name: validate-release-target
+    image: appleboy/drone-ssh
+    pull: if-not-exists
+    settings:
+      host:
+        from_secret: PRIVATE_SERVER_IP
+      username: qinrui
+      password:
+        from_secret: sshpwd
+      port: 10022
+      command_timeout: 2m
+      script:
+        - set -eu
+        - cd /home/qinrui/clawith_new
+        - python3 .release-preflight/.github/scripts/release_preflight.py --root /home/qinrui/clawith_new --compose .release-preflight/docker-compose.cd.yml --image-tag preflight
+    when:
+      event: [tag]
+
+  - name: validate-release-notification
+    image: python:3.12-slim
+    environment:
+      FEISHU_DEPLOY_WEBHOOK:
+        from_secret: FEISHU_DEPLOY_WEBHOOK
+    commands:
+      - python .github/scripts/release_notify.py check
+    when:
+      event: [tag]
+
   - name: build-images
     image: docker:24.0.6
     pull: if-not-exists
@@ -232,8 +291,31 @@ steps:
           "clawith-frontend:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT" \
           "clawith-desktop-automation:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT"
         printf '%s\n' "ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT" > image-tag.txt
-        chmod 644 clawith-images-new.tar image-tag.txt
+        sha256sum clawith-images-new.tar > clawith-images-new.tar.sha256
+        docker run --rm --entrypoint python "clawith-backend:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT" \
+          -c 'import json,sys; print(json.dumps({"archive_bytes":int(sys.argv[1])}))' \
+          "$(wc -c < clawith-images-new.tar)" > release-size.json
+        chmod 644 clawith-images-new.tar clawith-images-new.tar.sha256 release-size.json image-tag.txt
         ls -lh clawith-images-new.tar image-tag.txt
+
+  - name: upload-release-size
+    image: appleboy/drone-scp
+    pull: if-not-exists
+    settings:
+      host:
+        from_secret: PRIVATE_SERVER_IP
+      username: qinrui
+      password:
+        from_secret: sshpwd
+      port: 10022
+      command_timeout: 2m
+      target: /home/qinrui/clawith_new/.release-preflight
+      source:
+        - release-size.json
+        - .github/scripts/release_storage_check.py
+      overwrite: true
+    when:
+      event: [tag]
 
   - name: prepare-release-upload
     image: appleboy/drone-ssh
@@ -255,6 +337,7 @@ steps:
         # Remove only disposable archives from this pipeline, never Docker images/data/config.
         - rm -f /home/qinrui/clawith_new/clawith-backend-new.tar /home/qinrui/clawith_new/clawith-frontend-new.tar /home/qinrui/clawith_new/clawith-desktop-automation-new.tar /home/qinrui/clawith_new/clawith-images-new.tar
         - df -h .
+        - python3 .release-preflight/.github/scripts/release_storage_check.py .release-preflight/release-size.json --release-dir /home/qinrui/clawith_new --docker-root "$(docker info --format '{{.DockerRootDir}}')"
     when:
       event:
         - tag
@@ -273,8 +356,10 @@ steps:
       target: /home/qinrui/clawith_new
       source:
         - clawith-images-new.tar
+        - clawith-images-new.tar.sha256
         - docker-compose.cd.yml
         - .github/scripts/desktop_automation_deploy_check.py
+        - .github/scripts/release_identity_check.py
         - image-tag.txt
       rm: false
       overwrite: true
@@ -292,7 +377,7 @@ steps:
       password:
         from_secret: sshpwd
       port: 10022
-      command_timeout: 15m
+      command_timeout: 25m
       script:
         - set -eu
         - cd /home/qinrui/clawith_new
@@ -327,6 +412,7 @@ steps:
           IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml config --quiet
           IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml config --format json |
             python3 .github/scripts/desktop_automation_deploy_check.py
+        - sha256sum -c clawith-images-new.tar.sha256
         - docker load -i clawith-images-new.tar
         - IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml run --rm --no-deps desktop-automation --check-config
         # PostgreSQL 和 Redis 不参与重建，避免发布过程影响持久化服务。
@@ -342,7 +428,7 @@ steps:
             IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml exec -T backend-worker \
             alembic current --check-heads; do
             ATTEMPT=$((ATTEMPT + 1))
-            if [ "$ATTEMPT" -ge 24 ]; then
+            if [ "$ATTEMPT" -ge 60 ]; then
               IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml logs --tail=200 backend-api backend-worker >&2
               exit 1
             fi
@@ -357,7 +443,7 @@ steps:
             curl -fsS --max-time 5 http://frontend:3000/api/health |
             grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'; do
             ATTEMPT=$((ATTEMPT + 1))
-            if [ "$ATTEMPT" -ge 24 ]; then
+            if [ "$ATTEMPT" -ge 60 ]; then
               echo "部署后健康检查超时" >&2
               IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml ps >&2
               IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml \
@@ -371,7 +457,7 @@ steps:
           until IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml exec -T desktop-automation \
             python -c 'import json,urllib.request; assert json.load(urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=5))["ready"] is True'; do
             ATTEMPT=$((ATTEMPT + 1))
-            if [ "$ATTEMPT" -ge 24 ]; then
+            if [ "$ATTEMPT" -ge 60 ]; then
               IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml logs --tail=200 desktop-automation >&2
               exit 1
             fi
@@ -379,6 +465,9 @@ steps:
           done
           IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml exec -T desktop-automation \
             python -c 'import urllib.request,urllib.error; r=urllib.request.Request("http://frontend:3000/api/automations"); exec("try:\n urllib.request.urlopen(r, timeout=5)\nexcept urllib.error.HTTPError as e:\n assert e.code in (401,403), e.code\nelse:\n raise AssertionError(\"Unauthenticated automation route accepted\")")'
+        - |
+          IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml exec -T desktop-automation \
+            python - --verify-http < .github/scripts/release_identity_check.py
         - IMAGE_TAG="$IMAGE_TAG" docker compose -f docker-compose.cd.yml ps
         - echo "服务重启完成"
     when:
@@ -386,62 +475,26 @@ steps:
         - tag
 
   - name: notify-release-failure
-    image: curlimages/curl:8.10.1
-    pull: if-not-exists
+    image: python:3.12-slim
     environment:
       FEISHU_DEPLOY_WEBHOOK:
         from_secret: FEISHU_DEPLOY_WEBHOOK
     commands:
-      - |
-        set -eu
-        PAYLOAD="$(
-          printf \
-            '{"msg_type":"text","content":{"text":"❌ Clawith 发布失败\\n版本：%s\\n构建：%s\\n提交：%.8s"}}' \
-            "$DRONE_TAG" "$DRONE_BUILD_LINK" "$DRONE_COMMIT"
-        )"
-        RESPONSE="$(
-          curl --fail-with-body --silent --show-error \
-            --header 'Content-Type: application/json' \
-            --data "$PAYLOAD" \
-            "$FEISHU_DEPLOY_WEBHOOK"
-        )"
-        echo "飞书通知响应: $RESPONSE"
-        printf '%s' "$RESPONSE" |
-          grep -Eq '"code"[[:space:]]*:[[:space:]]*0([,}])'
+      - python .github/scripts/release_notify.py failure
     when:
-      event:
-        - tag
-      status:
-        - failure
+      event: [tag]
+      status: [failure]
 
   - name: notify-deployment-success
-    image: curlimages/curl:8.10.1
-    pull: if-not-exists
+    image: python:3.12-slim
     environment:
       FEISHU_DEPLOY_WEBHOOK:
         from_secret: FEISHU_DEPLOY_WEBHOOK
     commands:
-      - |
-        set -eu
-        PAYLOAD="$(
-          printf \
-            '{"msg_type":"text","content":{"text":"✅ Clawith 部署成功\\n版本：%s\\n构建：%s\\n提交：%.8s"}}' \
-            "$DRONE_TAG" "$DRONE_BUILD_LINK" "$DRONE_COMMIT"
-        )"
-        RESPONSE="$(
-          curl --fail-with-body --silent --show-error \
-            --header 'Content-Type: application/json' \
-            --data "$PAYLOAD" \
-            "$FEISHU_DEPLOY_WEBHOOK"
-        )"
-        echo "飞书通知响应: $RESPONSE"
-        printf '%s' "$RESPONSE" |
-          grep -Eq '"code"[[:space:]]*:[[:space:]]*0([,}])'
+      - python .github/scripts/release_notify.py success
     when:
-      event:
-        - tag
-      status:
-        - success
+      event: [tag]
+      status: [success]
 
   - name: cleanup-ci-images
     image: docker:24.0.6
@@ -452,6 +505,7 @@ steps:
     commands:
       - |
         COMMIT_SHORT="$(printf '%.8s' "$DRONE_COMMIT")"
+        docker image rm "clawith-desktop-automation:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT" >/dev/null 2>&1 || true
         docker image rm "clawith-backend:ci-$DRONE_BUILD_NUMBER-previous" >/dev/null 2>&1 || true
         docker image rm "clawith-frontend:ci-$DRONE_BUILD_NUMBER-previous" >/dev/null 2>&1 || true
         docker image rm "clawith-backend:ci-$DRONE_BUILD_NUMBER-$COMMIT_SHORT" >/dev/null 2>&1 || true

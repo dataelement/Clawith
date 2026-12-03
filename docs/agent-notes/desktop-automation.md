@@ -48,8 +48,26 @@ recreation persistence. Provider URLs are deliberately unreachable, so this
 checks deployment wiring and persistence without claiming Windows/Cua/compiler
 or business-task execution. Those external providers retain separate deployment
 and real-input acceptance. Production preflight fails before replacement when
-private configuration or frontend routing is missing. Post-update main API health,
-feature health and frontend automation authentication routing must all pass.
+private configuration or frontend routing is missing. Candidate Compose resolves
+against the host project directory and private .env in memory before image builds
+and large uploads, without modifying the installed Compose. Read-only checks in
+the existing backend require a real configured tenant and an enabled tenant/global
+MCP driver Tool in the same database. No identities or permissions are created.
+Post-update main API health, feature health and frontend automation authentication
+routing must all pass. Acceptance also reads workflow lists under a real active
+user from the configured tenant using an in-memory one-minute token. This prevents
+healthy-process/anonymous401 checks from hiding logged-in403 tenant rejection.
+If the Windows provider is configured, the same probe must read tenant-scoped
+desktop inventory through service/proxy; configured compilers must pass their GET
+readiness/fingerprint contract. No desktop action or compilation is submitted.
+Provider endpoints must be reachable from the deployed container over private
+networking; another host's Docker bridge address is not a portable endpoint.
+
+The pipeline serializes runs because remote artifacts/services are shared. A
+read-only capacity gate sums SCP temporary storage, extraction and Docker-load
+requirements per filesystem before large upload; the archive checksum is verified
+before load. Tests cover byte thresholds, missing configuration, mismatched tenant
+Tools and notification failures without live writes or external notification sends.
 See `deploy/desktop-automation/README.md` and `deploy/RELEASE_DEPLOYMENT.md`.
 
 ## Agent-authored Python and management Tool

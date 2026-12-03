@@ -10,6 +10,7 @@ from app.core.security import create_access_token
 from app.database import engine
 from app.models.tenant import Tenant
 from app.models.user import User
+from app.models.tool import Tool
 
 TENANT = uuid.UUID("11111111-1111-4111-8111-111111111111")
 USER = uuid.UUID("33333333-3333-4333-8333-333333333333")
@@ -25,6 +26,11 @@ async def seed():
     async with engine.begin() as db:
         await db.execute(Tenant.__table__.insert().values(
             id=TENANT, name=f"CI automation {BUILD}", slug=f"ci-automation-{BUILD}"
+        ))
+        await db.execute(Tool.__table__.insert().values(
+            id=uuid.UUID("22222222-2222-4222-8222-222222222222"),
+            tenant_id=TENANT, name="ci-desktop-driver", display_name="CI desktop driver",
+            type="mcp", enabled=True, mcp_server_url="http://127.0.0.1:9/mcp"
         ))
         await db.execute(User.__table__.insert().values(
             id=USER, tenant_id=TENANT, display_name="CI automation", role="member", is_active=True
