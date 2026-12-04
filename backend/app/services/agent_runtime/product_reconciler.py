@@ -27,6 +27,7 @@ from app.services.agent_runtime.group_runtime_tools import (
     GroupRuntimeToolService,
     GroupWorkspaceReconciliationPending,
 )
+from app.services.agent_runtime.driver_router import ExactCheckpointReader
 from app.services.agent_runtime.langgraph_driver import LangGraphRuntimeDriver
 from app.services.agent_runtime.persistence import mark_command_product_synced
 from app.services.agent_runtime.run_state_reader import runtime_run_record
@@ -67,7 +68,7 @@ class RuntimeProductReconciler:
         self,
         *,
         session_factory: RuntimeSessionFactory,
-        checkpoint_reader: LangGraphRuntimeDriver,
+        checkpoint_reader: LangGraphRuntimeDriver | ExactCheckpointReader,
         handler: RuntimePostCheckpointHandler,
         group_tool_service: GroupRuntimeToolService | None = None,
         lease_ttl_seconds: int = 300,

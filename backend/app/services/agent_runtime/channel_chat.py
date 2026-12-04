@@ -65,7 +65,7 @@ async def _waiting_resume(
             AgentRun.origin_user_id == user_id,
             AgentRun.source_type == "chat",
             AgentRun.run_kind == "foreground",
-            AgentRun.runtime_type == "langgraph",
+            AgentRun.runtime_type.in_(("langgraph", "dsh")),
             AgentRun.runtime_thread_id == str(session_id),
             AgentRun.lane_held.is_(True),
         )

@@ -273,7 +273,7 @@ async def complete_gateway_a2a_runtime(
     if (
         source_run is None
         or source_run.agent_id != gateway_message.sender_agent_id
-        or source_run.runtime_type != "langgraph"
+        or source_run.runtime_type not in {"langgraph", "dsh"}
     ):
         raise A2ARuntimeError(
             "a2a_gateway_source_run_mismatch",
@@ -339,7 +339,7 @@ async def _load_source_run(
     if (
         source_run is None
         or source_run.agent_id != source_agent_id
-        or source_run.runtime_type != "langgraph"
+        or source_run.runtime_type not in {"langgraph", "dsh"}
     ):
         raise A2ARuntimeError(
             "a2a_source_run_invalid",

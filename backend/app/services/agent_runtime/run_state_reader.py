@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import uuid
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-import json
 from typing import cast
-import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,11 +27,11 @@ from app.services.agent_runtime.contracts import (
     RuntimeType,
     RunView,
 )
+from app.services.agent_runtime.graph import build_agent_runtime_graph
 from app.services.agent_runtime.langgraph_driver import (
     RuntimeGraphRegistry,
     observation_from_snapshot,
 )
-from app.services.agent_runtime.graph import build_agent_runtime_graph
 from app.services.agent_runtime.state import JsonObject, LifecycleStatus
 
 
@@ -129,6 +129,27 @@ class RunStateReader:
         run: RuntimeRunRecord,
         checkpoint_id: str,
     ) -> CheckpointObservation:
+        if run.runtime_type == "dsh":
+
+            from app.models.dsh_runtime_checkpoint import DshRuntimeCheckpoint
+            from app.services.dsh_runtime.checkpoint_store import row_to_observation
+
+            result = await self._db.execute(
+                select(DshRuntimeCheckpoint).where(
+                    DshRuntimeCheckpoint.tenant_id == run.tenant_id,
+                    DshRuntimeCheckpoint.run_id == run.run_id,
+                    DshRuntimeCheckpoint.checkpoint_id == checkpoint_id,
+                )
+            )
+            row = result.scalar_one_or_none()
+            observation = row_to_observation(row) if row is not None else None
+            if observation is None or observation.checkpoint_id != checkpoint_id:
+                raise RunStateReadError(
+                    "checkpoint_not_found",
+                    "applied Command checkpoint is not available for the target dsh Run",
+                )
+            return observation
+
         graph = self._graph_registry.resolve(run)
         snapshot = await graph.compiled.aget_state(
             runtime_thread_config(run.thread_id, checkpoint_id=checkpoint_id)
@@ -146,6 +167,28 @@ class RunStateReader:
         run: RuntimeRunRecord,
         command: AgentRunCommand,
     ) -> CheckpointObservation | None:
+        if run.runtime_type == "dsh":
+            from sqlalchemy import desc
+
+            from app.models.dsh_runtime_checkpoint import DshRuntimeCheckpoint
+            from app.services.dsh_runtime.checkpoint_store import row_to_observation
+
+            result = await self._db.execute(
+                select(DshRuntimeCheckpoint)
+                .where(
+                    DshRuntimeCheckpoint.tenant_id == run.tenant_id,
+                    DshRuntimeCheckpoint.run_id == run.run_id,
+                    DshRuntimeCheckpoint.command_id == command.id,
+                )
+                .order_by(
+                    desc(DshRuntimeCheckpoint.created_at),
+                    desc(DshRuntimeCheckpoint.id),
+                )
+                .limit(1)
+            )
+            row = result.scalar_one_or_none()
+            return row_to_observation(row) if row is not None else None
+
         graph = self._graph_registry.resolve(run)
         async for snapshot in graph.compiled.aget_state_history(
             runtime_thread_config(run.thread_id),
@@ -259,10 +302,10 @@ class RunStateReader:
 
     async def get_run_state(self, tenant_id: uuid.UUID, run_id: uuid.UUID) -> RunView:
         run = await self._load_run(tenant_id, run_id)
-        if run.runtime_type != "langgraph":
+        if run.runtime_type not in {"langgraph", "dsh"}:
             raise RunStateReadError(
                 "legacy_runtime",
-                "typed checkpoint RunView is only available for LangGraph Runs",
+                "typed checkpoint RunView is only available for durable Runtime Runs",
             )
         run_record = runtime_run_record(run)
         commands = await self._commands(run)

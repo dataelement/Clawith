@@ -394,7 +394,7 @@ def _source_run_matches(
         or source_run.source_type != "chat"
         or source_run.run_kind not in {"foreground", "delegated"}
         or source_run.system_role is not None
-        or source_run.runtime_type != "langgraph"
+        or source_run.runtime_type not in {"langgraph", "dsh"}
         or source_run.runtime_thread_id != str(source_run.id)
         # Historical Runs may already have delivered the retired start ACK;
         # current Runs remain pending until waiting or terminal delivery.

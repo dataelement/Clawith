@@ -39,7 +39,7 @@ class AgentRun(Base):
             name="ck_agent_runs_run_kind",
         ),
         CheckConstraint(
-            "runtime_type IN ('legacy', 'langgraph')",
+            "runtime_type IN ('legacy', 'langgraph', 'dsh')",
             name="ck_agent_runs_runtime_type",
         ),
         CheckConstraint(
@@ -47,7 +47,7 @@ class AgentRun(Base):
             name="ck_agent_runs_delivery_status",
         ),
         CheckConstraint(
-            "runtime_type <> 'langgraph' OR model_id IS NOT NULL",
+            "runtime_type NOT IN ('langgraph', 'dsh') OR model_id IS NOT NULL",
             name="ck_agent_runs_langgraph_model",
         ),
         CheckConstraint(

@@ -18,6 +18,13 @@ import type { WorkspaceActivity, WorkspaceLiveDraft } from '../../components/Wor
 import { activityApi, agentApi, channelApi, enterpriseApi, experienceApi, fileApi, focusApi, scheduleApi, skillApi, taskApi, tenantApi, triggerApi, uploadFileWithProgress } from '../../services/api';
 import type { FocusApiItem } from '../../services/api';
 import ModelSwitcher from '../../components/ModelSwitcher';
+import {
+    DshCompletedHeader,
+    DshMessageFooter,
+    DshSessionStatusBar,
+    DshThinkingIndicator,
+    type DshTurnMeta,
+} from './components/DshTurnIndicators';
 import { useAppStore } from '../../stores';
 import { useAuthStore } from '../../stores';
 import { copyToClipboard } from '../../utils/clipboard';
@@ -2506,6 +2513,7 @@ export default function AgentDetailPage() {
                 ...(message.runtime_error && {
                     runtimeError: normalizeRuntimeError({ error: message.runtime_error }),
                 }),
+                ...(message.dsh_meta && { dshMeta: message.dsh_meta as DshTurnMeta }),
             }));
             const runtimeKey = buildSessionRuntimeKey(agentId, sessionId);
             setChatMessages(mergeSessionToolMessages(
@@ -2838,6 +2846,7 @@ export default function AgentDetailPage() {
                 ...(m.runtime_error && {
                     runtimeError: normalizeRuntimeError({ error: m.runtime_error }),
                 }),
+                ...(m.dsh_meta && { dshMeta: m.dsh_meta as DshTurnMeta }),
             }));
 
             // Set the oldest message cursor for pagination. Use the backend's compound
@@ -4157,6 +4166,7 @@ export default function AgentDetailPage() {
                 ...(m.runtime_error && {
                     runtimeError: normalizeRuntimeError({ error: m.runtime_error }),
                 }),
+                ...(m.dsh_meta && { dshMeta: m.dsh_meta as DshTurnMeta }),
             }));
             historyPrependAnchor.captureAnchor();
             setHistoryMsgs(prev => [...preParsed, ...prev]);
@@ -4205,6 +4215,7 @@ export default function AgentDetailPage() {
                 ...(m.runtime_error && {
                     runtimeError: normalizeRuntimeError({ error: m.runtime_error }),
                 }),
+                ...(m.dsh_meta && { dshMeta: m.dsh_meta as DshTurnMeta }),
             }));
             cancelLiveAutoFollow();
             chatPrependAnchor.captureAnchor();
@@ -4339,6 +4350,9 @@ export default function AgentDetailPage() {
                     {resolvedAvatarText}
                 </div>
                 <div className="chat-msg-col">
+                    {msg.role === 'assistant' && !((msg as any)._streaming && !msg.content && !msg.thinking) && (msg as any).dshMeta && (
+                        <DshCompletedHeader meta={(msg as any).dshMeta as DshTurnMeta} />
+                    )}
                     <div className={isLeft ? '' : 'chat-msg-user-line'}>
                         <div className={`chat-msg-bubble${isLeft ? '' : ' chat-msg-bubble--user'}${(msg as any)._streaming && !msg.content && !msg.thinking ? ' chat-msg-bubble--thinking' : ''}`}>
                             {showSenderLabel && <div className="chat-msg-sender">{resolvedSenderLabel}</div>}
@@ -4367,10 +4381,7 @@ export default function AgentDetailPage() {
                             )}
                             {msg.role === 'assistant' ? (
                                 (msg as any)._streaming && !msg.content && !msg.thinking ? (
-                                    <div className="thinking-indicator">
-                                        <div className="thinking-dots"><span /><span /><span /></div>
-                                        <span style={{ color: 'var(--text-tertiary)', fontSize: '13px' }}>{t('agent.chat.thinking', 'Thinking...')}</span>
-                                    </div>
+                                    <DshThinkingIndicator />
                                 ) : (
                                     <>
                                         <MarkdownRenderer content={displayContent} />
@@ -4385,7 +4396,22 @@ export default function AgentDetailPage() {
                             ) : <MarkdownRenderer content={displayContent} />}
                         </div>
                     </div>
-                    {timestampHtml}
+                    {msg.role === 'assistant' && (msg as any).dshMeta ? (
+                        <DshMessageFooter
+                            meta={(msg as any).dshMeta as DshTurnMeta}
+                            content={displayContent}
+                            timeLabel={
+                                msg.timestamp
+                                    ? new Date(msg.timestamp).toLocaleTimeString([], {
+                                          hour: '2-digit',
+                                          minute: '2-digit',
+                                      })
+                                    : undefined
+                            }
+                        />
+                    ) : (
+                        timestampHtml
+                    )}
                 </div>
             </div>
         );
@@ -7224,13 +7250,8 @@ export default function AgentDetailPage() {
                                                 {showDirectRunThinking && (
                                                     <div className="chat-msg-row">
                                                         <div className="chat-msg-avatar">A</div>
-                                                        <div className="chat-msg-bubble chat-msg-bubble--thinking">
-                                                            <div className="thinking-indicator">
-                                                                <div className="thinking-dots">
-                                                                    <span /><span /><span />
-                                                                </div>
-                                                                <span style={{ color: 'var(--text-tertiary)', fontSize: '13px' }}>{t('agent.chat.thinking', 'Thinking...')}</span>
-                                                            </div>
+                                                        <div style={{ paddingTop: '2px' }}>
+                                                            <DshThinkingIndicator />
                                                         </div>
                                                     </div>
                                                 )}
@@ -7468,6 +7489,11 @@ export default function AgentDetailPage() {
                                                         </button>
                                                     </div>
                                                 </div>
+                                                <DshSessionStatusBar
+                                                    metas={chatMessages
+                                                        .map((m) => (m as any).dshMeta as DshTurnMeta | undefined)
+                                                        .filter((meta): meta is DshTurnMeta => Boolean(meta))}
+                                                />
                                             </div>
                                         </div>
                                     )}

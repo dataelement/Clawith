@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
-import uuid
 
 from app.services.agent_runtime.state import JsonObject, LifecycleStatus
 
-
 RuntimeSourceType = Literal["chat", "trigger", "task", "a2a", "heartbeat"]
 RunKind = Literal["foreground", "background", "delegated", "orchestration"]
-RuntimeType = Literal["legacy", "langgraph"]
+DurableRuntimeType = Literal["langgraph", "dsh"]
+RuntimeType = Literal["legacy", "langgraph", "dsh"]
+DURABLE_RUNTIME_TYPES: frozenset[str] = frozenset({"langgraph", "dsh"})
 DeliveryStatus = Literal["not_required", "pending", "delivered", "failed"]
+
+
+def is_durable_runtime(runtime_type: str | None) -> bool:
+    """Return whether a runtime_type executes through the durable Runtime worker."""
+    return runtime_type in DURABLE_RUNTIME_TYPES
 RUNTIME_COMMAND_METADATA_KEY = "__clawith_runtime"
 RuntimeEventType = Literal[
     "run_created",

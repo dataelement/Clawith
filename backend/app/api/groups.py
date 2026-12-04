@@ -330,7 +330,7 @@ async def _authorized_group_run(
             AgentRun.id == run_id,
             AgentRun.session_id == session_id,
             AgentRun.source_type == "chat",
-            AgentRun.runtime_type == "langgraph",
+            AgentRun.runtime_type.in_(("langgraph", "dsh")),
         )
     )
     run = result.scalar_one_or_none()
@@ -1217,7 +1217,7 @@ async def list_active_group_runs(
             AgentRun.tenant_id == tenant_id,
             AgentRun.session_id == session_id,
             AgentRun.source_type == "chat",
-            AgentRun.runtime_type == "langgraph",
+            AgentRun.runtime_type.in_(("langgraph", "dsh")),
             ~terminal_event,
         )
         .order_by(AgentRun.created_at, AgentRun.id)

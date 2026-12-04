@@ -623,7 +623,7 @@ class WebSocketChatHandler:
                     AgentRun.origin_user_id == self.user.id,
                     AgentRun.source_type == "chat",
                     AgentRun.run_kind == "foreground",
-                    AgentRun.runtime_type == "langgraph",
+                    AgentRun.runtime_type.in_(("langgraph", "dsh")),
                     AgentRun.runtime_thread_id == str(session_id),
                     AgentRun.scheduling_lane_key
                     == f"direct_chat_thread:{self.agent.tenant_id}:{session_id}",
@@ -674,7 +674,7 @@ class WebSocketChatHandler:
                 run_id=run.id,
                 thread_id=run.runtime_thread_id,
                 command_id=command.id,
-                runtime_type="langgraph",
+                runtime_type="dsh" if run.runtime_type == "dsh" else "langgraph",
                 created=False,
             ),
             message_id=message_id,
@@ -1003,7 +1003,7 @@ class WebSocketChatHandler:
                     or run.origin_user_id != user.id
                     or run.source_type != "chat"
                     or run.run_kind != "foreground"
-                    or run.runtime_type != "langgraph"
+                    or run.runtime_type not in {"langgraph", "dsh"}
                     or run.runtime_thread_id != str(session.id)
                     or run.scheduling_lane_key
                     != f"direct_chat_thread:{agent.tenant_id}:{session.id}"

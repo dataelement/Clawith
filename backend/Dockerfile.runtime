@@ -1,0 +1,31 @@
+# Lightweight, standalone Clawith DSH Runtime image (zero PostgreSQL / UI dependencies).
+# Designed to be deployed optionally alongside BiSheng via Docker Compose profile or Helm.
+FROM python:3.11-slim
+
+WORKDIR /srv/dsh-runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    DSH_RUNTIME_HOME_ROOT=/var/lib/clawith-dsh-runtime
+
+RUN pip install --no-cache-dir \
+    "fastapi>=0.115.0" \
+    "uvicorn[standard]>=0.30.0" \
+    "pydantic>=2.0.0" \
+    "deepseek-harness-sdk==0.2.2rc2"
+
+COPY app/dsh_runtime_server.py ./app/dsh_runtime_server.py
+COPY app/services/dsh_runtime/__init__.py ./app/services/dsh_runtime/__init__.py
+COPY app/services/dsh_runtime/adapter.py ./app/services/dsh_runtime/adapter.py
+COPY app/services/dsh_runtime/pool.py ./app/services/dsh_runtime/pool.py
+COPY app/services/dsh_runtime/provider_map.py ./app/services/dsh_runtime/provider_map.py
+
+RUN mkdir -p ./app/services /var/lib/clawith-dsh-runtime \
+    && touch ./app/__init__.py ./app/services/__init__.py
+
+EXPOSE 8090
+
+HEALTHCHECK --interval=15s --timeout=5s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz')"
+
+CMD ["uvicorn", "app.dsh_runtime_server:app", "--host", "0.0.0.0", "--port", "8090"]

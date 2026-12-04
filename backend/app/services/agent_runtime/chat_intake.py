@@ -188,7 +188,7 @@ async def _require_resume_run(
         or run.origin_user_id != user_id
         or run.source_type != "chat"
         or run.run_kind != "foreground"
-        or run.runtime_type != "langgraph"
+        or run.runtime_type not in {"langgraph", "dsh"}
         or run.runtime_thread_id != (direct_thread_id or str(run.id))
         or (
             direct_thread_id is not None
@@ -253,7 +253,7 @@ async def _direct_lane_holder(
             AgentRun.origin_user_id == user_id,
             AgentRun.source_type == "chat",
             AgentRun.run_kind == "foreground",
-            AgentRun.runtime_type == "langgraph",
+            AgentRun.runtime_type.in_(("langgraph", "dsh")),
             AgentRun.runtime_thread_id == str(session_id),
             AgentRun.scheduling_lane_key == _direct_lane_key(tenant_id, session_id),
             AgentRun.lane_held.is_(True),

@@ -136,6 +136,15 @@ class Settings(BaseSettings):
     AGENT_RUNTIME_V2_ENABLED: bool = True
     AGENT_RUNTIME_V2_AGENT_IDS: str = ""
     AGENT_RUNTIME_V2_SOURCE_TYPES: str = "task"
+    AGENT_RUNTIME_ENGINE: str = "langgraph"
+    AGENT_RUNTIME_DSH_AGENT_IDS: str = ""
+    AGENT_RUNTIME_DSH_SOURCE_TYPES: str = ""
+    AGENT_RUNTIME_DSH_HOME_ROOT: str = ""
+    AGENT_RUNTIME_DSH_PROFILE: str = "sdk"
+    AGENT_RUNTIME_DSH_IDLE_TTL_SECONDS: int = Field(default=300, gt=0)
+    AGENT_RUNTIME_DSH_MAX_PROCESSES: int = Field(default=16, gt=0, le=64)
+    AGENT_RUNTIME_DSH_INITIALIZE_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    AGENT_RUNTIME_DSH_REQUEST_TIMEOUT_SECONDS: float | None = Field(default=120.0, gt=0)
     AGENT_RUNTIME_GRAPH_NAME: str = "clawith_agent_runtime"
     AGENT_RUNTIME_GRAPH_VERSION: str = "v1"
     LANGGRAPH_CHECKPOINT_DATABASE_URL: str | None = None
@@ -219,6 +228,7 @@ class Settings(BaseSettings):
         "AGENT_RUNTIME_RUN_COMPACT_MESSAGE_THRESHOLD",
         "AGENT_RUNTIME_RUN_COMPACT_TOOL_RESULT_BYTES",
         "AGENT_RUNTIME_VERIFY_REPAIR_COMPACT_ROUNDS",
+        "AGENT_RUNTIME_DSH_REQUEST_TIMEOUT_SECONDS",
         mode="before",
     )
     @classmethod

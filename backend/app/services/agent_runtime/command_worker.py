@@ -18,6 +18,7 @@ from app.config import Settings, get_settings
 from app.core.logging_config import set_trace_id
 from app.models.agent_run import AgentRun
 from app.models.agent_run_command import AgentRunCommand
+from app.services.agent_runtime.contracts import is_durable_runtime
 from app.services.agent_runtime.persistence import (
     begin_command_attempt,
     claim_next_command,
@@ -391,7 +392,7 @@ class RuntimeCommandWorker:
                         "run_not_found",
                         "command Run does not exist in its tenant",
                     )
-                if run.runtime_type != "langgraph":
+                if not is_durable_runtime(run.runtime_type):
                     raise CommandExecutionRejected(
                         "legacy_runtime",
                         "Runtime v2 worker cannot advance a legacy Run",
