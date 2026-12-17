@@ -581,11 +581,13 @@ class OpenAICompatibleClient(LLMClient):
         supports_tool_choice: bool = True,
         supports_parallel_tool_calls: bool = False,
         supports_cache_control: bool = False,
+        use_max_completion_tokens: bool = False,
     ):
         super().__init__(api_key, base_url or self.DEFAULT_BASE_URL, model, timeout)
         self.supports_tool_choice = supports_tool_choice
         self.supports_parallel_tool_calls = supports_parallel_tool_calls
         self.supports_cache_control = supports_cache_control
+        self.use_max_completion_tokens = use_max_completion_tokens
         self._client: httpx.AsyncClient | None = None
 
     async def _get_client(self) -> httpx.AsyncClient:
@@ -632,7 +634,10 @@ class OpenAICompatibleClient(LLMClient):
             payload["stream_options"] = {"include_usage": True}
 
         if max_tokens:
-            payload["max_tokens"] = max_tokens
+            if self.use_max_completion_tokens:
+                payload["max_completion_tokens"] = max_tokens
+            else:
+                payload["max_tokens"] = max_tokens
 
         if tools:
             payload["tools"] = tools
@@ -2569,6 +2574,27 @@ def get_max_tokens(provider: str, model: str | None = None, max_output_tokens: i
     return MAX_TOKENS_BY_PROVIDER.get(normalize_provider(provider), 4096)
 
 
+_OPENAI_MAX_COMPLETION_TOKENS_PROVIDERS = frozenset({"openai", "azure"})
+_OPENAI_MAX_COMPLETION_TOKENS_MODEL_RE = re.compile(
+    r"^(?:o\d|gpt-(?:[5-9]|\d{2,}))", re.IGNORECASE
+)
+_OPENAI_O_SERIES_MODEL_RE = re.compile(r"^o\d", re.IGNORECASE)
+
+
+def _uses_openai_max_completion_tokens(provider: str, model: str | None) -> bool:
+    """Return whether OpenAI/Azure Chat Completions requires `max_completion_tokens`."""
+    if provider not in _OPENAI_MAX_COMPLETION_TOKENS_PROVIDERS or not model:
+        return False
+    return bool(_OPENAI_MAX_COMPLETION_TOKENS_MODEL_RE.match(model.strip()))
+
+
+def _is_openai_o_series_model(provider: str, model: str | None) -> bool:
+    """Return whether the model is an OpenAI/Azure o-series reasoning model."""
+    if provider not in _OPENAI_MAX_COMPLETION_TOKENS_PROVIDERS or not model:
+        return False
+    return bool(_OPENAI_O_SERIES_MODEL_RE.match(model.strip()))
+
+
 def create_llm_client(
     provider: str,
     api_key: str,
@@ -2624,16 +2650,22 @@ def create_llm_client(
         )
     elif normalized_provider in PROVIDER_CLIENTS:
         supports_tool_choice = normalized_provider in TOOL_CHOICE_PROVIDERS
+        supports_parallel_tool_calls = (
+            spec.supports_parallel_tool_calls if spec else False
+        )
+        if _is_openai_o_series_model(normalized_provider, model):
+            supports_parallel_tool_calls = False
         return OpenAICompatibleClient(
             api_key=api_key,
             base_url=final_base_url,
             model=model,
             timeout=timeout,
             supports_tool_choice=supports_tool_choice,
-            supports_parallel_tool_calls=(
-                spec.supports_parallel_tool_calls if spec else False
-            ),
+            supports_parallel_tool_calls=supports_parallel_tool_calls,
             supports_cache_control=normalized_provider == "qwen",
+            use_max_completion_tokens=_uses_openai_max_completion_tokens(
+                normalized_provider, model
+            ),
         )
     else:
         # Default to OpenAI-compatible for unknown providers
