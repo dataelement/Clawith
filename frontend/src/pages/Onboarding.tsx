@@ -90,7 +90,11 @@ export default function Onboarding() {
         navigate(`/plaza?tour=company&assistantId=${assistantId}`);
     };
 
-    const toggleLang = () => i18n.changeLanguage(isZh ? 'en' : 'zh');
+    const toggleLang = () => {
+        const langs = ['en', 'zh', 'sv'] as const;
+        const currentIdx = langs.findIndex(l => i18n.language?.startsWith(l));
+        i18n.changeLanguage(langs[(currentIdx + 1) % langs.length]);
+    };
 
     if (!user?.tenant_id) {
         return (

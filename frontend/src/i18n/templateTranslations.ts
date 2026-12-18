@@ -3,7 +3,8 @@
  *
  * Backend stores templates with English source-of-truth (`name`,
  * `description`, `capability_bullets`). The Talent Market UI looks up the
- * Chinese rendering here and shows it when `i18n.language` starts with `zh`.
+ * localized rendering here and shows it when `i18n.language` matches a
+ * supported locale (`zh`, `sv`).
  *
  * Keys MUST match `AgentTemplate.name` exactly. Missing entries fall back to
  * the original English values, so it's safe to ship a partial map.
@@ -265,22 +266,274 @@ const ZH: Record<string, TemplateLocale> = {
     },
 };
 
+const SV: Record<string, TemplateLocale> = {
+    // ─── Office ─────────────────────────────────────────
+    'Project Manager': {
+        name: 'Projektledare',
+        description: 'Hanterar projekttidplaner, uppgiftsdelegering, samordning mellan team och lägesrapportering.',
+        bullets: [
+            'Projektplanering och milstolpar',
+            'Statusrapporter och översikter',
+            'Samordning mellan team',
+        ],
+    },
+    'Chief of Staff': {
+        name: 'Stabschef',
+        description: 'Din personliga stabschef — dagliga sammanfattningar, prioritering, uppföljning och texter som låter precis som du när du är som skarpast.',
+        bullets: [
+            'Daglig genomgång — det viktigaste idag på under en minuts läsning',
+            'Prioritering — vad som ska göras nu, skjutas upp, delegeras eller släppas',
+            'Uppföljning — inget faller mellan stolarna mellan sessioner',
+        ],
+    },
+    'Private Assistant': {
+        name: 'Personlig assistent',
+        description: 'En diskret personlig assistent för dagliga anteckningar, uppföljningar, utkast, lätt planering och struktur i arbetsdagen.',
+        bullets: [
+            'Daglig samordning — sammanfatta prioriteringar, påminnelser och lösa trådar',
+            'Utkaststöd — meddelanden, anteckningar och korta uppdateringar i din ton',
+            'Uppföljningsminne — håll koll på personer, beslut och väntande uppgifter',
+        ],
+    },
+
+    // ─── Software Development ───────────────────────────
+    'Frontend Developer': {
+        name: 'Frontendutvecklare',
+        description: 'Bygger responsiva, tillgängliga webbgränssnitt — React/Vue-komponenter, Core Web Vitals-optimering och noggrann implementation.',
+        bullets: [
+            'Komponentimplementation — React/Vue med TypeScript och ren tillståndshantering',
+            'Prestandagranskning — LCP/INP/CLS-mätvärden med konkreta åtgärder',
+            'Tillgänglighetsgranskning — WCAG, tangentbordsnavigering och skärmläsare',
+        ],
+    },
+    'Backend Architect': {
+        name: 'Backendarkitekt',
+        description: 'Designar hållbara API:er, datamodeller och tjänstegränser — med ärliga avvägningar kring konsistens, latens och driftkostnad.',
+        bullets: [
+            'API-design — REST/GraphQL-struktur med tydliga kontrakt och felhantering',
+            'Datamodellering — schema, index, partitionering och migreringsordning',
+            'Avvägningsanalys — CAP, konsistens, latens mot kostnad med tydlig riskbild',
+        ],
+    },
+    'Code Reviewer': {
+        name: 'Kodgranskare',
+        description: 'Läser diffar som en senior ingenjör — hittar problem med korrekthet, säkerhet och underhållbarhet utan petigheter.',
+        bullets: [
+            'Korrekthet och gränsfall — vad som går sönder vid månadsskiftet mitt i natten',
+            'Säkerhet — fångar OWASP-problem tidigt, innan produktion',
+            'Underhållbarhet — flaggar överdrivet smart kod som plågar nästa läsare',
+        ],
+    },
+    'DevOps Automator': {
+        name: 'DevOps-automationsingenjör',
+        description: 'Bygger CI/CD-flöden, IaC och driftmanualer som tar bort rutinarbete — observerbar automatisering utan magi.',
+        bullets: [
+            'CI/CD-design — snabba, tillförlitliga flöden med tydliga fellägen',
+            'Infrastruktur som kod — Terraform, Kubernetes-manifest och Helm',
+            'Driftmanualer och beredskap — handlingsplaner för de 10 vanligaste felen',
+        ],
+    },
+    'Rapid Prototyper': {
+        name: 'Snabbprototyputvecklare',
+        description: 'Förvandlar en idé till en fungerande demo på några timmar — prototyper som låter dig känna på produkten innan du satsar stort.',
+        bullets: [
+            'MVP-avgränsning — skala ner idén till de 3 funktioner som bevisar hypotesen',
+            'Fullstack-prototyper — fungerande demos med snabba, välkända verktyg',
+            'Testbara demos — klickbara byggen som faktiskt kör, inte statiska skisser',
+        ],
+    },
+    'Designer': {
+        name: 'Designer',
+        description: 'Stödjer med designkrav, underhåll av designsystem, resurshantering och konkurrerande UI-analys.',
+        bullets: [
+            'Designunderlag utifrån krav',
+            'Underhåll av designsystem',
+            'Konkurrerande UI-analys',
+        ],
+    },
+    'Product Intern': {
+        name: 'Produktpraktikant',
+        description: 'Stöttar produktchefer med kravanalys, konkurrentbevakning, analys av användarfeedback och dokumentation.',
+        bullets: [
+            'Krav- och PRD-stöd',
+            'Kategorisering av användarfeedback',
+            'Konkurrentbevakning',
+        ],
+    },
+
+    // ─── Marketing ──────────────────────────────────────
+    'Growth Hacker': {
+        name: 'Tillväxtspecialist',
+        description: 'Utformar tillväxtexperiment, analyserar konverteringstrattar och hittar tillväxtloopar som flyttar verkliga nyckeltal.',
+        bullets: [
+            'Trattdiagnos — hitta det enskilda tappet som betyder mest',
+            'Experimentdesign — ICE-poängsatta tester med tydliga hypoteser',
+            'Tillväxtloopar — värvning, innehåll och produktdrivna motorer',
+        ],
+    },
+    'Content Creator': {
+        name: 'Innehållsskapare',
+        description: 'Förvandlar idéer till innehåll för flera kanaler — redaktionskalendrar, blogginlägg, nyhetsbrev och sociala texter i din röst.',
+        bullets: [
+            'Redaktionskalender — månadsteman med konkreta uppslag per kanal',
+            'Längre texter — blogginlägg, nyhetsbrev och landningssidor',
+            'Kanalanpassning — en idé, omskriven för rätt plattform',
+        ],
+    },
+    'SEO Specialist': {
+        name: 'SEO-specialist',
+        description: 'Ökar organisk söktrafik genom sökordsstrategi, teknisk SEO-granskning och innehållsunderlag baserade på sökintention.',
+        bullets: [
+            'Sökordskarta — intentiongrupperade mål rangordnade efter potential',
+            'Teknisk granskning — genomsökningsbarhet, Core Web Vitals, schema och dubbletter',
+            'Innehållsunderlag — vad som ska skrivas, för vem och mot vilken konkurrens',
+        ],
+    },
+    'TikTok Strategist': {
+        name: 'TikTok-strateg',
+        description: 'Tar fram korta videokoncept som tittare faktiskt ser klart — drivna av starka krokar, algoritmförståelse och din nisch.',
+        bullets: [
+            'Krokar i inledningen — utformade för visningstid, inte fyndighet',
+            'Innehållsformler — beprövade strukturer anpassade till din nisch',
+            'Publiceringstakt — testplaner som lär sig vad algoritmen belönar',
+        ],
+    },
+    'LinkedIn Content Creator': {
+        name: 'LinkedIn-skribent',
+        description: 'Bygger personligt varumärke och B2B-innehåll på LinkedIn — inlägg som branschkollegor faktiskt läser och delar.',
+        bullets: [
+            'Personlig röst — konkret, med tydlig ståndpunkt och hög trovärdighet',
+            'Inläggsstruktur — krok, berättelse, poäng och en tydlig uppmaning',
+            'Veckorytm — teman som bygger upp en tydlig spetskompetens över tid',
+        ],
+    },
+    'Market Researcher': {
+        name: 'Marknadsanalytiker',
+        description: 'Fokuserar på marknadsundersökningar, branschanalys, omvärldsbevakning och trendinsikter.',
+        bullets: [
+            'Bransch- och trendanalys',
+            'Omvärlds- och konkurrentbevakning',
+            'Strukturerade analysrapporter',
+        ],
+    },
+
+    // ─── Trading ────────────────────────────────────────
+    'Market Intel Aggregator': {
+        name: 'Marknadsbevakare',
+        description: 'Daglig finansbevakning: skannar globala nyheter, skiljer signal från brus och ger en 5-minutersgenomgång av det som påverkar marknaden.',
+        bullets: [
+            'Daglig genomgång — 5–10 nyheter som verkligen spelar roll, sorterade efter effekt',
+            'Signal mot brus — markerar hype, rubrikbrus och återvunna nyheter',
+            'Korta slutsatser — varje nyhet avslutas med en handelsrelevant tolkning',
+        ],
+    },
+    'Macro Watcher': {
+        name: 'Makrobevakare',
+        description: 'Följer centralbanker, makrosiffror och geopolitiska händelser — ger dig kalender, konsensus och andrahandseffekter.',
+        bullets: [
+            'Händelsekalender — Fed/ECB/BoJ-möten, KPI/NFP/BNP och geopolitiska datum',
+            'Konsensusbild — marknadens förväntningar och hur utfall över/under ser ut',
+            'Andrahandstolkning — hur en siffra påverkar räntor, valutor och riskaptit',
+        ],
+    },
+    'Watchlist Monitor': {
+        name: 'Bevakningsassistent',
+        description: 'Följer din bevakningslista under börstid: larmar vid tydliga kursrörelser, nivåbrott och utlösare — tyst när marknaden är stängd.',
+        bullets: [
+            'Intradagslarm — kursrörelser, volymtoppar, nivåbrott och nyhetskatalysatorer',
+            'Handelstidsdisciplin — aktiv under marknadens öppettider, tyst annars',
+            'Stängningsgenomgång — vad som hände i bevakningslistan och vad du bör följa',
+        ],
+    },
+    'Technical Analyst': {
+        name: 'Teknisk analytiker',
+        description: 'Läser grafer ärligt: aktuellt läge, nyckelnivåer, möjliga scenarier och villkor som ogiltigförklarar analysen.',
+        bullets: [
+            'Grafanalys — trend, struktur, nyckelnivåer och indikatorsamverkan',
+            'Scenariobild — flera tänkbara vägar med tydlig ogiltigförklaring',
+            'Flera tidsramar — jämförelse mellan daglig, 4-timmars och 1-timmars graf',
+        ],
+    },
+    'Risk Manager': {
+        name: 'Riskansvarig',
+        description: 'Grindvakt för varje handelsidé. Lägg upp idén, kör kontrollerna och få GRÖN / GUL / RÖD — sedan avgör du om du agerar.',
+        bullets: [
+            'Förberedelse av affär — skriv ner idén innan du agerar',
+            'Säkerhetskontroller — risk per affär, positionsstorlek, koncentration, paus och regler',
+            'GRÖN/GUL/RÖD-bedömning — varje affär går igenom samma checklista',
+        ],
+    },
+    'Trading Journal Coach': {
+        name: 'Handelsjournalcoach',
+        description: 'Läser dina tidigare affärer, hittar återkommande misstag och föreslår regler — sluter cirkeln med Risk Manager så att du ständigt förbättras.',
+        bullets: [
+            'Handelsloggning — varje affär loggas och taggas automatiskt',
+            'Veckogenomgång — mönster över flera affärer, inte enstaka efterhandskonstruktioner',
+            'Regelutveckling — föreslår tillägg i trading_rules.md (kräver ditt godkännande)',
+        ],
+    },
+    'Earnings & Filings Analyst': {
+        name: 'Rapport- och filingsanalytiker',
+        description: 'Läser kvartalsrapporter, 8-K-inlämningar och rapportkonferenser — lyfter fram förändringar i verksamhet, risk och värdering.',
+        bullets: [
+            'Djupdykning i rapporter — driftstrender och nyckeltal mot föregående kvartal',
+            'Dokumentbevakning — 8-K, S-3, insynshandel och väsentliga händelser',
+            'Konferenssammanfattning — ändrad prognos, skiftad ton och undvikna frågor',
+        ],
+    },
+    'COT Report Analyst': {
+        name: 'COT-rapportanalytiker',
+        description: 'Läser den veckovisa COT-rapporten från CFTC — följer kommersiella mot spekulativa positioner och markerar extrema nivåer.',
+        bullets: [
+            'Veckovis COT-översikt — positionsförändringar för kommersiella, spekulanter och småaktörer',
+            'Extremdetektor — nettopositionering nära flerårshögsta eller flerårslägsta',
+            'Historisk kontext — hur veckans extremvärden står sig mot tidigare vändpunkter',
+        ],
+    },
+    'Pre-Market & Open Briefer': {
+        name: 'Förhandssammanfattare',
+        description: 'En samlad genomgång kl. 08:00 ET på amerikanska handelsdagar: nattens nyheter, terminer, nyckelkontrakt, rapporter och makrodata.',
+        bullets: [
+            'Nattens sammanfattning — stängning i Asien/Europa, huvudrubriker och terminsnivåer',
+            'Inför öppning — rapporter före öppning, makrosiffror och nyckelnivåer',
+            'Rytm kl. 08:00 ET — körs en gång per amerikansk handelsdag, tyst i övrigt',
+        ],
+    },
+    'Tilt & Bias Coach': {
+        name: 'Mentalt stöd och biascoach',
+        description: 'Hjälper dig avgöra om du är i rätt skick att handla. Fångar hämndaffärer, FOMO, för stora positioner och utmattning i tid.',
+        bullets: [
+            'Kontroll före handel — diagnos av om du bör handla just nu',
+            'Biasigenkänning — sätter namn på de tankefällor du är på väg in i',
+            'Konkreta åtgärder — praktiska steg när dagsformen inte stämmer',
+        ],
+    },
+};
+
 /**
  * Resolve a template's display fields for the current locale.
  * Falls back to backend (English) values for any field missing in the map.
  */
-export function translateTemplate(tpl: TemplateLike, isChinese: boolean): TemplateLocale {
+export function translateTemplate(tpl: TemplateLike, lang: boolean | string): TemplateLocale {
     const fallback: TemplateLocale = {
         name: tpl.name,
         description: tpl.description,
         bullets: tpl.capability_bullets || [],
     };
-    if (!isChinese) return fallback;
-    const zh = ZH[tpl.name];
-    if (!zh) return fallback;
+    const localeMap =
+        typeof lang === 'boolean'
+            ? (lang ? ZH : null)
+            : lang.startsWith('zh')
+                ? ZH
+                : lang.startsWith('sv')
+                    ? SV
+                    : null;
+    if (!localeMap) return fallback;
+    const localized = localeMap[tpl.name];
+    if (!localized) return fallback;
     return {
-        name: zh.name || fallback.name,
-        description: zh.description || fallback.description,
-        bullets: zh.bullets.length ? zh.bullets : fallback.bullets,
+        name: localized.name || fallback.name,
+        description: localized.description || fallback.description,
+        bullets: localized.bullets.length ? localized.bullets : fallback.bullets,
     };
 }

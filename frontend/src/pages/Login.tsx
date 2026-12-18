@@ -145,7 +145,9 @@ export default function Login() {
     }, [tenant?.id, tenant?.sso_enabled, isRegister, t]);
 
     const toggleLang = () => {
-        i18n.changeLanguage(i18n.language === 'zh' ? 'en' : 'zh');
+        const langs = ['en', 'zh', 'sv'] as const;
+        const currentIdx = langs.findIndex(l => i18n.language?.startsWith(l));
+        i18n.changeLanguage(langs[(currentIdx + 1) % langs.length]);
     };
 
     const isZh = i18n.language.startsWith('zh');

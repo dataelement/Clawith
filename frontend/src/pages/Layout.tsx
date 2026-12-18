@@ -56,11 +56,13 @@ const SidebarIcons = {
 const APP_UI_LANGUAGES: { code: string; nativeLabel: string }[] = [
     { code: 'zh', nativeLabel: '中文' },
     { code: 'en', nativeLabel: 'English' },
+    { code: 'sv', nativeLabel: 'Svenska' },
 ];
 
 function resolveUiLangCode(lang: string | undefined): string {
     if (!lang) return 'en';
     if (lang.startsWith('zh')) return 'zh';
+    if (lang.startsWith('sv')) return 'sv';
     return 'en';
 }
 
