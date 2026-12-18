@@ -113,7 +113,9 @@ export default function CompanySetup() {
     };
 
     const toggleLang = () => {
-        i18n.changeLanguage(i18n.language === 'zh' ? 'en' : 'zh');
+        const langs = ['en', 'zh', 'sv'] as const;
+        const currentIdx = langs.findIndex(l => i18n.language?.startsWith(l));
+        i18n.changeLanguage(langs[(currentIdx + 1) % langs.length]);
     };
 
     // If not from registration/tenant-selection and user already has tenant, don't show

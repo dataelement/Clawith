@@ -86,7 +86,7 @@ export default function TalentMarketModal({ open, onClose }: Props) {
     // "前端" finds the Frontend Developer card.
     const visibleTemplates: Template[] = isSearching
         ? builtins.filter((tpl) => {
-            const localized = translateTemplate(tpl, isChinese);
+            const localized = translateTemplate(tpl, i18n.language);
             const haystack = [
                 tpl.name,
                 tpl.description,
@@ -263,7 +263,7 @@ export default function TalentMarketModal({ open, onClose }: Props) {
                             hiring={false}
                             isChinese={isChinese}
                             onHire={() => {
-                                const localized = translateTemplate(tpl, isChinese);
+                                const localized = translateTemplate(tpl, i18n.language);
                                 onClose();
                                 navigate(`/recruitment?role=${encodeURIComponent(`${localized.name}。${localized.description}`)}`);
                             }}
@@ -299,8 +299,8 @@ function TemplateCard({ tpl, hiring, isChinese, onHire }: {
     isChinese: boolean;
     onHire: () => void;
 }) {
-    const { t } = useTranslation();
-    const localized = translateTemplate(tpl, isChinese);
+    const { t, i18n } = useTranslation();
+    const localized = translateTemplate(tpl, i18n.language);
     const bullets = localized.bullets.length
         ? localized.bullets
         : [localized.description].filter(Boolean);
