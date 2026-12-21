@@ -12,7 +12,7 @@ The agent reads/writes these files directly. No per-concept tools needed.
 """
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import fnmatch
@@ -4808,7 +4808,10 @@ async def execute_tool(
             if not path:
                 return "❌ Missing required argument 'path' for read_document"
             max_chars = min(int(arguments.get("max_chars", 8000)), 20000)
-            result = await _read_document_from_storage(agent_id, path, max_chars=max_chars, tenant_id=_agent_tenant_id)
+            result = await _read_document_from_storage(
+                agent_id, path, max_chars=max_chars, tenant_id=_agent_tenant_id,
+                start_page=arguments.get("start_page", 1),
+            )
         elif tool_name in {"write_file", "move_file", "delete_file", "edit_file"}:
             result = await _execute_workspace_mutation(
                 tool_name,
@@ -8624,11 +8627,12 @@ def _complete_document_read(
         content = content[:max_chars]
     reasons = list(dict.fromkeys(reasons))
     if reasons:
-        content += (
-            "\n\n[Document output incomplete: "
-            + "; ".join(reasons)
-            + ". No continuation parameter is available.]"
-        )
+        hint = "No continuation parameter is available."
+        if "start_page" in scope:
+            hint = "Use start_page to select a PDF page."
+            if max_chars < 20000 and "characters_returned" in scope:
+                hint += " Increase max_chars (up to 20000) to see more text from this page."
+        content += "\n\n[Document output incomplete: " + "; ".join(reasons) + f". {hint}]"
     return DocumentReadResult(
         True,
         content,
@@ -8650,11 +8654,53 @@ def _safe_document_cell_text(value: Any) -> str:
     return text
 
 
+def _read_pdf_window(
+    total_pages: int,
+    start_page: int,
+    max_chars: int,
+    extract: Callable[[int], str | None],
+) -> DocumentReadResult:
+    """Keep both extractors on the same bounded, one-based page window."""
+    if type(start_page) is not int or not 1 <= start_page <= max(1, total_pages):
+        return DocumentReadResult(
+            False,
+            f"Invalid start_page: PDF has {total_pages} pages. Page numbers start at 1.",
+            "invalid_tool_arguments",
+        )
+    parts = []
+    length = 0
+    last_page = start_page - 1
+    first_index = start_page - 1
+    for index in range(first_index, min(first_index + 50, total_pages)):
+        last_page = index + 1
+        text = extract(index)
+        if text:
+            part = f"--- Page {last_page} ---\n{text}"
+            length += len(part) + (2 if parts else 0)
+            parts.append(part)
+            if length >= max_chars:
+                break
+    reasons = []
+    if last_page < total_pages:
+        reasons.append(f"processed pages {start_page}-{last_page} of {total_pages}")
+    return _complete_document_read(
+        "\n\n".join(parts) if parts else "(No text extracted from these PDF pages)",
+        max_chars=max_chars,
+        processed_scope={
+            "start_page": start_page,
+            "pages_processed": last_page - start_page + 1,
+            "pages_total": total_pages,
+        },
+        truncation_reasons=reasons,
+    )
+
+
 def _read_document_sync(
     ws: Path,
     rel_path: str,
     max_chars: int = 8000,
     tenant_id: str | None = None,
+    start_page: int = 1,
 ) -> DocumentReadResult:
     """Synchronous document extraction. Must run outside the uvicorn event loop."""
     max_chars = min(max(int(max_chars), 1), 20000)
@@ -8690,31 +8736,17 @@ def _read_document_sync(
         )
 
     ext = file_path.suffix.lower()
+    if ext != ".pdf" and start_page != 1:
+        return DocumentReadResult(False, "start_page is only supported for PDFs.", "invalid_tool_arguments")
     processed_scope: dict[str, Any] = {}
     truncation_reasons: list[str] = []
     try:
         if ext == ".pdf":
             import pdfplumber
-            text_parts = []
             with pdfplumber.open(str(file_path)) as pdf:
-                total_pages = len(pdf.pages)
-                processed_pages = 0
-                for i, page in enumerate(pdf.pages[:50]):  # Limit to 50 pages
-                    processed_pages = i + 1
-                    page_text = page.extract_text() or ""
-                    if page_text:
-                        text_parts.append(f"--- Page {i+1} ---\n{page_text}")
-                    if sum(len(part) for part in text_parts) >= max_chars:
-                        break
-            processed_scope.update(
-                pages_processed=processed_pages,
-                pages_total=total_pages,
-            )
-            if processed_pages < total_pages:
-                truncation_reasons.append(
-                    f"processed the first {processed_pages} of {total_pages} pages"
+                return _read_pdf_window(
+                    len(pdf.pages), start_page, max_chars, lambda i: pdf.pages[i].extract_text()
                 )
-            content = "\n\n".join(text_parts) if text_parts else "(PDF is empty or text extraction failed)"
 
         elif ext == ".docx":
             from docx import Document
@@ -8880,6 +8912,7 @@ def _read_document_worker(
     rel_path: str,
     max_chars: int,
     tenant_id: str | None,
+    start_page: int,
 ) -> None:
     try:
         out_queue.put(
@@ -8888,6 +8921,7 @@ def _read_document_worker(
                 rel_path,
                 max_chars=max_chars,
                 tenant_id=tenant_id,
+                start_page=start_page,
             )
         )
     except BaseException as exc:
@@ -8906,6 +8940,7 @@ def _read_pdf_fast_sync(
     rel_path: str,
     max_chars: int = 8000,
     tenant_id: str | None = None,
+    start_page: int = 1,
 ) -> DocumentReadResult:
     """Fast PDF text extraction fallback for files that make pdfplumber/pdfminer hang."""
     max_chars = min(max(int(max_chars), 1), 20000)
@@ -8926,32 +8961,10 @@ def _read_pdf_fast_sync(
     try:
         import fitz
 
-        text_parts = []
         with fitz.open(str(file_path)) as doc:
-            total_pages = len(doc)
-            processed_pages = 0
-            for i, page in enumerate(doc[:50]):
-                processed_pages = i + 1
-                page_text = page.get_text("text") or ""
-                if page_text:
-                    text_parts.append(f"--- Page {i+1} ---\n{page_text}")
-                if sum(len(part) for part in text_parts) >= max_chars:
-                    break
-        content = "\n\n".join(text_parts) if text_parts else "(PDF is empty or text extraction failed)"
-        reasons = []
-        if processed_pages < total_pages:
-            reasons.append(
-                f"processed the first {processed_pages} of {total_pages} pages"
+            return _read_pdf_window(
+                len(doc), start_page, max_chars, lambda i: doc[i].get_text("text")
             )
-        return _complete_document_read(
-            content,
-            max_chars=max_chars,
-            processed_scope={
-                "pages_processed": processed_pages,
-                "pages_total": total_pages,
-            },
-            truncation_reasons=reasons,
-        )
     except ImportError as exc:
         return DocumentReadResult(
             False,
@@ -8973,6 +8986,7 @@ def _read_pdf_fast_worker(
     rel_path: str,
     max_chars: int,
     tenant_id: str | None,
+    start_page: int,
 ) -> None:
     try:
         out_queue.put(
@@ -8981,6 +8995,7 @@ def _read_pdf_fast_worker(
                 rel_path,
                 max_chars=max_chars,
                 tenant_id=tenant_id,
+                start_page=start_page,
             )
         )
     except BaseException as exc:
@@ -8999,12 +9014,13 @@ def _read_pdf_fast_with_timeout(
     rel_path: str,
     max_chars: int = 8000,
     tenant_id: str | None = None,
+    start_page: int = 1,
 ) -> DocumentReadResult:
     ctx = mp.get_context("spawn")
     out_queue: mp.Queue = ctx.Queue(maxsize=1)
     proc = ctx.Process(
         target=_read_pdf_fast_worker,
-        args=(out_queue, str(ws), rel_path, max_chars, tenant_id),
+        args=(out_queue, str(ws), rel_path, max_chars, tenant_id, start_page),
         daemon=True,
     )
     proc.start()
@@ -9056,13 +9072,14 @@ def _read_document_with_timeout(
     rel_path: str,
     max_chars: int = 8000,
     tenant_id: str | None = None,
+    start_page: int = 1,
 ) -> DocumentReadResult:
     """Run document parsing in a killable child process so one bad file cannot freeze the site."""
     ctx = mp.get_context("spawn")
     out_queue: mp.Queue = ctx.Queue(maxsize=1)
     proc = ctx.Process(
         target=_read_document_worker,
-        args=(out_queue, str(ws), rel_path, max_chars, tenant_id),
+        args=(out_queue, str(ws), rel_path, max_chars, tenant_id, start_page),
         daemon=True,
     )
     proc.start()
@@ -9074,7 +9091,7 @@ def _read_document_with_timeout(
             proc.kill()
             proc.join(1)
         if Path(rel_path).suffix.lower() == ".pdf":
-            return _read_pdf_fast_with_timeout(ws, rel_path, max_chars=max_chars, tenant_id=tenant_id)
+            return _read_pdf_fast_with_timeout(ws, rel_path, max_chars, tenant_id, start_page)
         return DocumentReadResult(
             False,
             (
@@ -9116,8 +9133,9 @@ async def _read_document_result(
     rel_path: str,
     max_chars: int = 8000,
     tenant_id: str | None = None,
+    start_page: int = 1,
 ) -> DocumentReadResult:
-    return await asyncio.to_thread(_read_document_with_timeout, ws, rel_path, max_chars, tenant_id)
+    return await asyncio.to_thread(_read_document_with_timeout, ws, rel_path, max_chars, tenant_id, start_page)
 
 
 async def read_document_bytes(
@@ -9125,6 +9143,7 @@ async def read_document_bytes(
     filename: str,
     *,
     max_chars: int = 8000,
+    start_page: int = 1,
 ) -> DocumentReadResult:
     """Run the shared document extractor for bytes from any authorized workspace."""
     safe_name = Path(filename).name
@@ -9142,6 +9161,7 @@ async def read_document_bytes(
             safe_name,
             max_chars=max_chars,
             tenant_id=None,
+            start_page=start_page,
         )
 
 
@@ -9150,6 +9170,7 @@ async def _read_document(
     rel_path: str,
     max_chars: int = 8000,
     tenant_id: str | None = None,
+    start_page: int = 1,
 ) -> str:
     """Legacy display adapter for office document extraction."""
     return (
@@ -9158,6 +9179,7 @@ async def _read_document(
             rel_path,
             max_chars=max_chars,
             tenant_id=tenant_id,
+            start_page=start_page,
         )
     ).content
 
@@ -9167,10 +9189,11 @@ async def _read_document_from_storage(
     rel_path: str,
     max_chars: int = 8000,
     tenant_id: str | None = None,
+    start_page: int = 1,
 ) -> str:
     temp_workspace = await _prepare_temp_workspace(agent_id, tenant_id=tenant_id, paths=[rel_path])
     try:
-        return await _read_document(temp_workspace.root, rel_path, max_chars=max_chars, tenant_id=None)
+        return await _read_document(temp_workspace.root, rel_path, max_chars=max_chars, start_page=start_page)
     finally:
         temp_workspace.cleanup()
 
@@ -9212,6 +9235,7 @@ async def _read_document_outcome(
             path,
             max_chars=max_chars,
             tenant_id=None,
+            start_page=arguments.get("start_page", 1),
         )
     except Exception as exc:
         return _typed_failure(

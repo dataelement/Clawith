@@ -469,8 +469,8 @@ async def test_read_document_reuses_shared_parser_for_group_workspace_bytes(
             modified_at="now",
         )
 
-    async def parse(content, filename, *, max_chars):
-        calls.append(("parse", (content, filename, max_chars)))
+    async def parse(content, filename, *, max_chars, start_page):
+        calls.append(("parse", (content, filename, max_chars, start_page)))
         return SimpleNamespace(
             ok=True,
             content="parsed report",
@@ -496,6 +496,7 @@ async def test_read_document_reuses_shared_parser_for_group_workspace_bytes(
             "workspace_scope": "group",
             "path": "workspace/inputs/report.pdf",
             "max_chars": 12000,
+            "start_page": 7,
         },
     )
 
@@ -511,7 +512,7 @@ async def test_read_document_reuses_shared_parser_for_group_workspace_bytes(
                 "path": "inputs/report.pdf",
             },
         ),
-        ("parse", (b"%PDF-test", "report.pdf", 12000)),
+        ("parse", (b"%PDF-test", "report.pdf", 12000, 7)),
     ]
 
 

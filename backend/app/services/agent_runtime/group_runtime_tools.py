@@ -925,6 +925,7 @@ class GroupRuntimeToolService:
                 value.content,
                 Path(path).name,
                 max_chars=max_chars,
+                start_page=arguments.get("start_page", 1),
             )
             if not document.ok:
                 return _scoped_workspace_failure(

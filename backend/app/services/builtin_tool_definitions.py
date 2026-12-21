@@ -280,14 +280,16 @@ _BUILTIN_TOOL_SOURCE = [
     {
         "name": "read_document",
         "display_name": "Read Document",
-        "description": "Extract embedded text from PDF, Word, Excel, or PowerPoint files. This tool does not perform OCR. Output is bounded and a truncated result explicitly reports the processed scope; there is currently no page, sheet, or cursor continuation parameter.",
+        "description": "Extract embedded text from PDF, Word, Excel, or PowerPoint files. This tool does not perform OCR. For PDFs, use start_page to read later pages (up to 50 pages per call).",
         "category": "file",
         "icon": "📑",
         "is_default": True,
         "parameters_schema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Document file path, e.g.: workspace/report.pdf"}
+                "path": {"type": "string", "description": "Document file path, e.g.: workspace/report.pdf"},
+                "start_page": {"type": "integer", "minimum": 1, "description": "First PDF page to read (1-based, default 1)."},
+                "max_chars": {"type": "integer", "minimum": 1, "maximum": 20000, "description": "Maximum extracted characters (default 8000)."},
             },
             "required": ["path"],
         },
